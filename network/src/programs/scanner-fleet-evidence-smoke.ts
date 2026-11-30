@@ -1,6 +1,8 @@
+import { Buffer } from "node:buffer"
 import { Console, Effect } from "effect"
 
 import {
+  OBSERVED_SCANNER_NAVIGATION,
   SCANNER_FLEET_REQUIRED_FIXTURES,
   assertScannerFleetEvidencePacket,
   collectScannerFleetEvidenceArtifactRefs,
@@ -9,11 +11,23 @@ import {
   type ScannerFleetEvidenceRow,
   type ScannerFleetFixture,
 } from "../index.js"
+import { hasCompletePngStructure } from "../services/png-artifact.mjs"
 
 const PROFILE_FINGERPRINT = `sha256:${"1".repeat(64)}`
 const ENDPOINT_FINGERPRINT = `sha256:${"2".repeat(64)}`
 
 const program = Effect.gen(function* () {
+  // A complete one-pixel image and three ordinary transfer errors.
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg==", "base64")
+  const wrongChecksum = Buffer.from(png)
+  wrongChecksum.writeUInt8(png.readUInt8(png.length - 1) ^ 1, png.length - 1)
+
+  yield* assertSmoke(hasCompletePngStructure(png), "a complete PNG should pass the structure check")
+  yield* assertSmoke(!hasCompletePngStructure(png.subarray(0, -12)), "a truncated PNG should be refused")
+  yield* assertSmoke(!hasCompletePngStructure(wrongChecksum), "a PNG with a CRC error should be refused")
+  yield* assertSmoke(!hasCompletePngStructure(Buffer.concat([png, Buffer.from("extra")])),
+    "a PNG with trailing bytes should be refused")
+
   const evidenceRows = SCANNER_FLEET_REQUIRED_FIXTURES.map(makeEvidenceRow)
   const packet = makeReferencePacket({ evidenceRows })
   assertScannerFleetEvidencePacket(packet)
@@ -64,6 +78,10 @@ const program = Effect.gen(function* () {
   yield* assertSmoke(
     throwsMissingHoldGate(),
     "packet should fail closed when a non-green row lacks hold-to-open",
+  )
+  yield* assertSmoke(
+    checksObservedRedirectNavigation(packet),
+    "observed navigation must distinguish a blocked redirect from a historical mismatch",
   )
   yield* assertSmoke(
     throwsProfileMismatch(),
@@ -119,6 +137,60 @@ const program = Effect.gen(function* () {
     ),
   )
 })
+
+function checksObservedRedirectNavigation(reference: ScannerFleetEvidencePacket): boolean {
+  const evidenceRows = reference.evidence_rows.map((row) => {
+    if (row.fixture_id === "red_resolver_final_target_mismatch") {
+      return {
+        ...row,
+        fixture_id: "red_redirect_destination_unverified",
+        decision_state: "unknown",
+        reason_codes: ["redirect_unobserved"],
+        screenshot_ref: "docs/public/evidence/iphone/redirect-destination-unverified.png",
+        history_entry_ref: "docs/public/evidence/iphone/history-redirect-destination-unverified.png",
+        accessibility_ref: "docs/public/evidence/iphone/accessibility-redirect-destination-unverified.txt",
+        hold_required: false,
+      }
+    }
+    return row.decision_color === "red" ? { ...row, hold_required: false } : row
+  })
+  const observed = makeScannerFleetEvidencePacket({
+    captureSemantics: OBSERVED_SCANNER_NAVIGATION,
+    packetId: "scanner-fleet-evidence:smoke:observed-navigation",
+    generatedAt: reference.generated_at,
+    scannerApp: reference.scanner_app,
+    activeVerifierProfile: reference.active_verifier_profile,
+    scannerDecisionEndpointFingerprint: reference.scanner_decision_endpoint_fingerprint,
+    reviewer: reference.reviewer,
+    privacy: reference.privacy,
+    evidenceRows,
+  })
+
+  const redirect = observed.evidence_rows.find(
+    (row) => row.fixture_id === "red_redirect_destination_unverified",
+  )
+  if (!redirect || redirect.hold_required || redirect.opened_by_user) {
+    return false
+  }
+  for (const invalid of [
+    { ...redirect, opened_by_user: true },
+    { ...redirect, hold_required: true },
+    { ...redirect, hold_completed: true },
+  ]) {
+    try {
+      assertScannerFleetEvidencePacket({
+        ...observed,
+        evidence_rows: evidenceRows.map((row) => row === redirect ? invalid : row),
+      })
+      return false
+    } catch (error) {
+      if (!isExpectedError(error, "must not open, offer a hold, or complete a hold")) {
+        return false
+      }
+    }
+  }
+  return true
+}
 
 const makeReferencePacket = (
   overrides: Partial<{

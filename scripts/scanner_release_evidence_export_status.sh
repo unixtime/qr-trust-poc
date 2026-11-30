@@ -13,8 +13,8 @@ Usage:
   make scanner-release-evidence-downloads-status
 
 This checks whether a native iOS evidence export folder contains artifacts that
-match the scanner-fleet and provider-profile reference packets. It does not copy
-or modify evidence files.
+match the scanner-fleet and provider-profile reference packets and summarizes
+the origins declared in the newest manifest. It does not modify evidence files.
 EOF
 }
 
@@ -39,13 +39,15 @@ case "$PROVIDER_PACKET" in
   *) PROVIDER_PACKET_ABS="${REPO_ROOT}/${PROVIDER_PACKET}" ;;
 esac
 
-node - "$SOURCE_DIR" "$SCANNER_PACKET_ABS" "$PROVIDER_PACKET_ABS" <<'NODE'
+node - "$SOURCE_DIR" "$SCANNER_PACKET_ABS" "$PROVIDER_PACKET_ABS" "$REPO_ROOT" <<'NODE'
 const fs = require("node:fs")
 const path = require("node:path")
 
 const sourceDir = process.argv[2]
 const scannerPacketPath = process.argv[3]
 const providerPacketPath = process.argv[4]
+const { isExportManifest, manifestFilename, readObservedScannerExport, requireReviewedRedirectPacket } =
+  require(path.join(process.argv[5], "scripts/scanner_app_export.cjs"))
 
 function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, "utf8"))
@@ -70,16 +72,18 @@ function expectedProviderArtifacts(packet) {
   ])
 }
 
-function matchingFiles(filename) {
+function matchingFiles(filename, exactOnly = false) {
   const parsed = path.parse(filename)
   const pattern = new RegExp(`^${escapeRegExp(parsed.name)}(?:[ ]\\d+|[ ]\\(\\d+\\))?${escapeRegExp(parsed.ext)}$`)
 
   return fs.readdirSync(sourceDir)
-    .filter((entry) => pattern.test(entry))
+    .filter((entry) => exactOnly ? entry === filename : pattern.test(entry))
     .map((entry) => {
       const fullPath = path.join(sourceDir, entry)
-      return { entry, mtimeMs: fs.statSync(fullPath).mtimeMs }
+      const stat = fs.statSync(fullPath)
+      return stat.isFile() ? { entry, mtimeMs: stat.mtimeMs } : null
     })
+    .filter(Boolean)
     .sort((left, right) => {
       if (right.mtimeMs !== left.mtimeMs) {
         return right.mtimeMs - left.mtimeMs
@@ -90,7 +94,7 @@ function matchingFiles(filename) {
 
 function newestManifest() {
   return fs.readdirSync(sourceDir)
-    .filter((entry) => /^qrtrust-evidence-manifest(?:[ ]\d+|[ ]\(\d+\))?\.json$/.test(entry))
+    .filter(isExportManifest)
     .map((entry) => ({ entry, mtimeMs: fs.statSync(path.join(sourceDir, entry)).mtimeMs }))
     .sort((left, right) => {
       if (right.mtimeMs !== left.mtimeMs) {
@@ -107,30 +111,52 @@ function readManifestEntries(manifest) {
 
   try {
     const parsed = readJson(path.join(sourceDir, manifest.entry))
-    return Array.isArray(parsed.entries) ? parsed.entries : []
+    return Array.isArray(parsed.entries)
+      ? parsed.entries.filter((entry) => entry && typeof entry === "object" && !Array.isArray(entry))
+      : []
   } catch {
     return []
   }
 }
 
-function requiredFixtureIds(packetPath) {
-  return readJson(packetPath).evidence_rows.map((row) => row.fixture_id)
+const scannerPacket = readJson(scannerPacketPath)
+const providerPacket = readJson(providerPacketPath)
+let appExport
+let importIssue
+try {
+  const entries = fs.readdirSync(sourceDir)
+  requireReviewedRedirectPacket(entries, scannerPacket)
+  appExport = readObservedScannerExport(sourceDir, entries, scannerPacket, true)
+} catch (error) {
+  importIssue = error.message
 }
 
 const expected = [
-  ...expectedScannerArtifacts(readJson(scannerPacketPath)).map((artifact) => ({ group: "scanner", ...artifact })),
-  ...expectedProviderArtifacts(readJson(providerPacketPath)).map((artifact) => ({ group: "provider", ...artifact })),
+  ...expectedScannerArtifacts(scannerPacket).map((artifact) => ({ group: "scanner", ...artifact })),
+  ...expectedProviderArtifacts(providerPacket).map((artifact) => ({ group: "provider", ...artifact })),
 ]
 
-const matches = expected.map((artifact) => ({
-  ...artifact,
-  matches: matchingFiles(artifact.filename),
-}))
+const matches = expected.map((artifact) => {
+  const observedScannerFile = appExport && artifact.group === "scanner"
+  const eligible = !importIssue && (!observedScannerFile || appExport.matches.has(artifact.fixture))
+  return {
+    ...artifact,
+    matches: eligible ? matchingFiles(artifact.filename, observedScannerFile) : [],
+  }
+})
 const present = matches.filter((artifact) => artifact.matches.length > 0)
 const missing = matches.filter((artifact) => artifact.matches.length === 0)
-const manifest = newestManifest()
-const manifestEntries = readManifestEntries(manifest)
+const manifest = appExport ? { entry: manifestFilename } : newestManifest()
+const manifestEntries = appExport
+  ? appExport.manifest.entries.filter((entry) => entry && typeof entry === "object" && !Array.isArray(entry))
+  : readManifestEntries(manifest)
 const manifestFixtureIds = new Set(manifestEntries.map((entry) => entry.fixture_id).filter(Boolean))
+const scanResults = manifestEntries.filter((entry) => entry.kind === "scanner" && entry.origin === "scan_result").length
+const providerStates = manifestEntries.filter((entry) => entry.kind === "provider_profile" && entry.origin === "provider_state").length
+const referenceFixtures = manifestEntries.filter((entry) =>
+  (entry.kind === "scanner" || entry.kind === "provider_profile") && entry.origin === "reference_fixture"
+).length
+const unknownOrigins = manifestEntries.length - scanResults - providerStates - referenceFixtures
 const requiredReviewerFixtures = [
   "orange_stale_verifier_profile",
   "red_revoked_verifier_profile",
@@ -140,8 +166,8 @@ const requiredReviewerFixtures = [
 ]
 const missingReviewerFixtures = requiredReviewerFixtures.filter((fixture) => !manifestFixtureIds.has(fixture))
 const requiredFixtures = [
-  ...requiredFixtureIds(scannerPacketPath).map((fixture) => ({ group: "scanner", fixture })),
-  ...requiredFixtureIds(providerPacketPath).map((fixture) => ({ group: "provider", fixture })),
+  ...scannerPacket.evidence_rows.map((row) => ({ group: "scanner", fixture: row.fixture_id })),
+  ...providerPacket.evidence_rows.map((row) => ({ group: "provider", fixture: row.fixture_id })),
 ]
 const missingManifestFixtures = manifest
   ? requiredFixtures.filter((required) => !manifestFixtureIds.has(required.fixture))
@@ -149,9 +175,24 @@ const missingManifestFixtures = manifest
 
 console.log("Scanner release evidence export status")
 console.log(`Source folder: ${sourceDir}`)
-console.log(`Newest manifest: ${manifest ? manifest.entry : "not found"}`)
+console.log(`Selected manifest: ${manifest ? manifest.entry : "not found"}`)
 console.log(`Manifest fixtures: ${manifestEntries.length > 0 ? manifestFixtureIds.size : "not available"}/${requiredFixtures.length}`)
 console.log(`Matching artifacts: ${present.length}/${expected.length}`)
+if (manifestEntries.length > 0) {
+  console.log(`Manifest entries by declared origin: ${scanResults} scan results, ${providerStates} provider states, ${referenceFixtures} reference fixtures, ${unknownOrigins} unknown`)
+}
+console.log("Export status counts eligible source files. Physical-device qualification requires separate observed captures.")
+if (appExport) {
+  const scannerFiles = present.filter((item) => item.group === "scanner").length
+  const totalScannerFiles = expected.filter((item) => item.group === "scanner").length
+  console.log(`Eligible scan-result files: ${scannerFiles}/${totalScannerFiles}`)
+}
+if (importIssue) {
+  console.log(`Import blocked: ${importIssue}`)
+  if (importIssue.startsWith("Unverified redirect files require")) {
+    console.log("Set QRTRUST_SCANNER_FLEET_EVIDENCE_PACKET to the reviewed packet.")
+  }
+}
 
 if (!manifest && present.length === 0) {
   console.log("\nNo export detected:")
@@ -160,7 +201,7 @@ if (!manifest && present.length === 0) {
   console.log("- Example: make scanner-release-evidence-export-status SCANNER_RELEASE_EVIDENCE_SOURCE_DIR=/path/to/QRTrustEvidence")
 }
 
-if (manifest && missingReviewerFixtures.length > 0) {
+if (!importIssue && !appExport && manifest && missingReviewerFixtures.length > 0) {
   console.log("\nExport compatibility warning:")
   console.log("- The newest manifest is missing reviewer-reference fixtures required by the current release gate.")
   console.log("- This usually means the iOS app was exported from an older build.")
@@ -170,7 +211,7 @@ if (manifest && missingReviewerFixtures.length > 0) {
   console.log("- Rebuild and run the latest iOS app, open Settings, export the evidence packet again, then rerun this command.")
 }
 
-if (manifest && missingManifestFixtures.length > 0 && missingReviewerFixtures.length === 0) {
+if (!importIssue && !appExport && manifest && missingManifestFixtures.length > 0 && missingReviewerFixtures.length === 0) {
   console.log("\nManifest coverage note:")
   console.log("- The newest manifest does not list every release-reference fixture. This is acceptable for incremental exports, but the missing files below still block strict release readiness.")
 }
@@ -182,18 +223,20 @@ if (present.length > 0) {
   }
 }
 
-if (missing.length > 0) {
-  console.log("\nStill missing from source folder:")
+if (!importIssue && missing.length > 0) {
+  console.log("\nStill needed for the selected packet:")
   for (const artifact of missing) {
     console.log(`- ${artifact.group}/${artifact.fixture}/${artifact.kind}: ${artifact.filename}`)
   }
 }
 
-console.log("\nNext commands:")
-if (present.length > 0) {
-  console.log("- make import-scanner-release-evidence-downloads")
-  console.log("- make scanner-release-evidence-todo")
-} else {
-  console.log("- Export evidence from the iOS Settings tab, or point SCANNER_RELEASE_EVIDENCE_SOURCE_DIR at the exported evidence folder, then rerun this status command.")
+if (!importIssue) {
+  console.log("\nNext commands:")
+  if (present.length > 0) {
+    console.log("- Use the same packet and source folder with make import-scanner-release-evidence-export.")
+    console.log("- make scanner-release-evidence-todo")
+  } else {
+    console.log("- Export evidence from the iOS Settings tab, or point SCANNER_RELEASE_EVIDENCE_SOURCE_DIR at the exported evidence folder, then rerun this status command.")
+  }
 }
 NODE

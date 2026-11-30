@@ -906,6 +906,15 @@ def encode_envelope_as_qr_payload(envelope: SignedQRCodeEnvelope) -> str:
     )
 
 
+def _unique_envelope_members(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise QRArtifactError("QR envelope contains a duplicate JSON member")
+        result[key] = value
+    return result
+
+
 def decode_envelope_from_qr_payload(qr_payload: str) -> SignedQRCodeEnvelope:
     """
     Parse a scanned QR payload back into the signed envelope contract.
@@ -913,8 +922,8 @@ def decode_envelope_from_qr_payload(qr_payload: str) -> SignedQRCodeEnvelope:
     _validate_qr_payload_size(qr_payload)
 
     try:
-        payload_mapping = json.loads(qr_payload)
-    except json.JSONDecodeError as exc:
+        payload_mapping = json.loads(qr_payload, object_pairs_hook=_unique_envelope_members)
+    except (json.JSONDecodeError, RecursionError) as exc:
         raise QRArtifactError("QR payload must be valid JSON") from exc
 
     if not isinstance(payload_mapping, Mapping):

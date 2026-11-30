@@ -12,6 +12,7 @@ import {
   type NetworkError,
 } from "../errors.js"
 import type { NetworkEvent } from "./event-bus.js"
+import { retryMissingJetStream } from "./nats-js-publisher.js"
 import type { JetStreamName } from "./nats-propagation.js"
 import type { VerifierSyncReport } from "./verifier-sync.js"
 
@@ -386,7 +387,10 @@ const runSubscriber = async (
   syncPath: NatsGovernanceSubscriberSyncPath,
 ): Promise<NatsGovernanceSubscriberReport> => {
   const streamName = config.stream_name ?? qrTrustGovernanceStreamName
-  await ensureDurableConsumer(connection, streamName, config)
+  await retryMissingJetStream(
+    () => ensureDurableConsumer(connection, streamName, config),
+    config.shutdown_signal,
+  )
 
   let receivedMessages = 0
   let consumedMessages = 0

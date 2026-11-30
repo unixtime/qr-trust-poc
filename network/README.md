@@ -428,18 +428,23 @@ to show the stronger evidence-backed drill shape rather than the reference-mode
 bundle.
 
 `npm run reference-network:handoff-bundle` reads the local adoption-stage report
-and deployment-readiness bundle, validates that their claims are compatible, and
-writes `local/reference-network-handoff-bundle.json`. This is the reviewer-facing
-stage-plus-readiness index: it fingerprints the adoption reports, architecture
-plan, gap map, readiness bundle, readiness reports, and operator evidence index
-without collapsing those separate claims into one opaque artifact.
+and deployment-readiness bundle, checks the attached readiness report hashes,
+and writes `local/reference-network-handoff-bundle.json`. It also checks that
+the production evidence intake was generated from the attached requirements,
+operator index, collection template, and gap report. Generate intake first
+with `make network-production-evidence-intake`. To use a custom intake path,
+set `QRTRUST_PRODUCTION_EVIDENCE_INTAKE_JSON` for both commands.
 
 `make network-reference-handoff-production-drill` generates the production-drill
 adoption report, the production-drill readiness bundle, and
-`local/reference-network-production-drill-handoff-bundle.json`. Use it when a
-review needs one local handoff file that proves the reference implementation has
-both a stage-3 production-candidate claim and a matching production-drill
-readiness gate. It is still not a live deployment claim.
+`local/reference-network-production-drill-handoff-bundle.json`. Its separate
+adoption and readiness fields show the drill results. Drill evidence reports
+live under `local/production-drill-evidence/` so they do not overwrite the
+reference handoff's inputs. The overall status is
+`blocked_for_production_evidence_review` while the fixture's intake has
+blockers. `ready_for_production_evidence_review` requires candidate adoption,
+drill readiness, and intake acceptance. Review acceptance still requires
+human release approval before deployment.
 
 `npm run deployed-scanner:readiness-report` writes
 `local/deployed-scanner-readiness-report.json` and

@@ -1,3 +1,5 @@
+import assert from "node:assert/strict"
+
 import { Console, Effect } from "effect"
 
 import {
@@ -12,6 +14,7 @@ import {
   makeInMemoryArtifactStore,
   makeInMemoryVerifierCache,
   makeLiveJetStreamMessageSink,
+  makePostgresEventOutboxWorkerStore,
   makeScannerDecisionService,
   makeVerifierSyncService,
   markEventOutboxFailedCommand,
@@ -98,8 +101,8 @@ const program = Effect.gen(function* () {
     "failed rows should be marked failed for operator review",
   )
   yield* assertSmoke(
-    store.claims[0]?.worker_id === "worker-a",
-    "worker claim should include the stable worker id",
+    store.claims[0]?.claim_id.startsWith("worker-a/") === true,
+    "claim identifier should retain the worker id",
   )
   yield* assertSmoke(
     store.claims[0]?.claim_expires_at.toISOString() ===
@@ -113,8 +116,16 @@ const program = Effect.gen(function* () {
     "claimed scanner decisions should publish to the scanner audit subject",
   )
 
+  const claimId = store.claims[0]?.claim_id
+  assert.ok(claimId)
+  assert.match(claimId, /^worker-a\/[0-9a-f-]{36}$/)
+  assert.deepEqual(store.settledClaims, [claimId, claimId])
+  yield* worker.processOnce()
+  assert.equal(store.claims.length, 2)
+  assert.notEqual(store.claims[1]?.claim_id, claimId)
+
   const claimCommand = claimEventOutboxBatchCommand({
-    worker_id: "worker-a",
+    claim_id: claimId,
     batch_size: 50,
     claimed_at: new Date("2026-05-18T00:03:00Z"),
     claim_expires_at: new Date("2026-05-18T00:04:00Z"),
@@ -123,10 +134,11 @@ const program = Effect.gen(function* () {
   const publishedCommand = markEventOutboxPublishedCommand(
     store.published,
     new Date("2026-05-18T00:05:00Z"),
+    claimId,
   )
   const failedCommand = markEventOutboxFailedCommand(
     store.failed,
-    new Date("2026-05-18T00:05:00Z"),
+    claimId,
   )
   const decodedRows = yield* decodePostgresEventOutboxRows([
     {
@@ -158,11 +170,23 @@ const program = Effect.gen(function* () {
     "failed command should be named for explicit auditability",
   )
   yield* assertSmoke(
-    failedCommand.values.length === 1 &&
+    failedCommand.values.length === 2 &&
       failedCommand.text.includes("$1::jsonb") &&
-      !failedCommand.text.includes("$2::jsonb"),
-    "failed command should not pass unused Postgres parameters",
+      failedCommand.text.includes("outbox.claimed_by = $2::text") &&
+      failedCommand.values[1] === claimId &&
+      publishedCommand.text.includes("outbox.claimed_by = $3::text") &&
+      publishedCommand.text.includes("outbox.publish_status = 'publishing'") &&
+      failedCommand.text.includes("outbox.publish_status = 'publishing'") &&
+      publishedCommand.values[2] === claimId,
+    "both completion commands must bind the exact claim",
   )
+  const postgresStore = makePostgresEventOutboxWorkerStore({
+    execute: (command) => Effect.succeed({ ...command, row_count: 0 }),
+    queryEventOutbox: () => Effect.succeed([]),
+    recorded: () => [],
+  })
+  assert.equal(yield* postgresStore.markPublished(store.published, observedAt, claimId), 0)
+  assert.equal(yield* postgresStore.markFailed(store.failed, observedAt, claimId), 0)
   yield* assertSmoke(
     decodedRows[0]?.payload !== undefined,
     "Postgres outbox rows should decode JSONB string payloads",
@@ -178,7 +202,7 @@ const program = Effect.gen(function* () {
         },
         claim_command: {
           name: claimCommand.name,
-          worker_id: claimCommand.values[0],
+          worker_id: report.worker_id,
           batch_size: claimCommand.values[2],
         },
         mark_commands: [publishedCommand.name, failedCommand.name],
@@ -193,6 +217,7 @@ class InMemoryEventOutboxWorkerStore implements EventOutboxWorkerStoreShape {
   readonly claims: EventOutboxClaimInput[] = []
   readonly published: EventOutboxPublishSuccess[] = []
   readonly failed: EventOutboxPublishFailure[] = []
+  readonly settledClaims: string[] = []
   private readonly pending: EventOutboxRecord[]
 
   constructor(records: ReadonlyArray<EventOutboxRecord>) {
@@ -209,9 +234,11 @@ class InMemoryEventOutboxWorkerStore implements EventOutboxWorkerStoreShape {
   markPublished(
     successes: ReadonlyArray<EventOutboxPublishSuccess>,
     _publishedAt: Date,
+    claimId: string,
   ) {
     return Effect.sync(() => {
       this.published.push(...successes)
+      this.settledClaims.push(claimId)
       return successes.length
     })
   }
@@ -219,9 +246,11 @@ class InMemoryEventOutboxWorkerStore implements EventOutboxWorkerStoreShape {
   markFailed(
     failures: ReadonlyArray<EventOutboxPublishFailure>,
     _failedAt: Date,
+    claimId: string,
   ) {
     return Effect.sync(() => {
       this.failed.push(...failures)
+      this.settledClaims.push(claimId)
       return failures.length
     })
   }

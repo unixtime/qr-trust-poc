@@ -354,6 +354,40 @@ struct ScannerDecisionUX: Codable, Equatable {
     }
 }
 
+struct ScannerNavigationContract: Codable, Equatable {
+    struct Destination: Codable, Equatable {
+        let url: String
+        let resolverURL: String?
+        let finalURL: String?
+
+        enum CodingKeys: String, CodingKey {
+            case url
+            case resolverURL = "resolver_url"
+            case finalURL = "final_url"
+        }
+    }
+
+    struct HoldToOpen: Codable, Equatable {
+        let required: Bool
+        let durationMilliseconds: Int
+
+        enum CodingKeys: String, CodingKey {
+            case required
+            case durationMilliseconds = "duration_ms"
+        }
+    }
+
+    let destination: Destination
+    let holdToOpen: HoldToOpen
+    let decisionColor: String?
+
+    enum CodingKeys: String, CodingKey {
+        case destination
+        case holdToOpen = "hold_to_open"
+        case decisionColor = "decision_color"
+    }
+}
+
 struct ResidualEntry: Codable, Equatable {
     let tier: String
     let cause: String?
@@ -434,6 +468,7 @@ struct ScannerDecisionResponse: Decodable {
     let verifierReason: String
     let requestID: String?
     let scannerUX: ScannerDecisionUX?
+    let contract: ScannerNavigationContract?
 
     enum CodingKeys: String, CodingKey {
         case decisionState = "decision_state"
@@ -451,6 +486,7 @@ struct ScannerDecisionResponse: Decodable {
         case verifierReason = "verifier_reason"
         case requestID = "request_id"
         case scannerUX = "scanner_ux"
+        case contract
     }
 }
 
@@ -498,9 +534,11 @@ struct ScanResult: Identifiable, Equatable, Codable {
     let cacheExpiresAt: String?
     let verifierProfileState: String?
     let scannerUX: ScannerDecisionUX?
+    private let navigationContract: ScannerNavigationContract?
     let signals: [TrustLayerSignal]
 
-    /// The verifier's `open_allowed` answer, or nil when no verifier answered.
+    /// The verifier's answer or a local denial. Nil preserves the cautious
+    /// path for an unavailable verifier and older history.
     ///
     /// Optional for two reasons. Scan history is persisted as `[ScanResult]` and
     /// decoded with `try?` over the whole array, so a non-optional field would
@@ -513,23 +551,38 @@ struct ScanResult: Identifiable, Equatable, Codable {
     /// "no answer" into "allowed". Read it through `verifierRefusedOpen`.
     private let openAllowed: Bool?
 
-    /// Whether the verifier explicitly refused to permit opening this
-    /// destination -- the one condition under which the UI must offer no open
-    /// affordance at all.
-    ///
-    /// Mirrors the server contract: `_scanner_actions` in the backend verifier
-    /// returns no open action of any kind when `open_allowed` is false, only
-    /// "Do not open" plus a copy action, and the web client enforces the same
-    /// gate in ScanWorkbenchSection.tsx. A client that offers to open anyway
-    /// widens a trust decision the verifier already made -- exactly the failure
-    /// this project exists to argue against.
-    ///
-    /// Deliberately false when `openAllowed` is nil: absent a decision the app
-    /// keeps its documented degraded behaviour (show the destination, require a
-    /// hold, leave the choice with the user) rather than inventing a refusal.
-    /// Nil is never attacker-influenced -- `open_allowed` is non-optional on the
-    /// wire, so every server-derived result carries a real answer.
-    var verifierRefusedOpen: Bool { openAllowed == false }
+    /// An explicit refusal or red decision always takes precedence over a hold.
+    /// The unavailable-verifier fallback can still require a hold for a plain URL.
+    var verifierRefusedOpen: Bool {
+        openAllowed == false || tone == .blocked ||
+            navigationContract?.decisionColor == "red" || scannerUX?.riskLevel == "red"
+    }
+
+    var openableURL: URL? {
+        guard !verifierRefusedOpen, tone != .idle, tone != .checking else {
+            return nil
+        }
+
+        let resolved = navigationContract?.destination
+        let candidates = [resolved?.finalURL, resolved?.resolverURL, resolved?.url, finalURL, resolverURL, destination]
+        guard let value = candidates.compactMap({ $0 }).first(where: { !$0.isEmpty }),
+              let url = URL(string: value),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty else {
+            return nil
+        }
+        return url
+    }
+
+    var requiredHoldMilliseconds: Int? {
+        guard openableURL != nil,
+              openAllowed == nil ||
+                  scannerUX?.holdRequired == true || navigationContract?.holdToOpen.required == true else {
+            return nil
+        }
+        return max(800, scannerUX?.holdMilliseconds ?? 0, navigationContract?.holdToOpen.durationMilliseconds ?? 0)
+    }
 
     init(
         id: UUID = UUID(),
@@ -553,6 +606,7 @@ struct ScanResult: Identifiable, Equatable, Codable {
         cacheExpiresAt: String? = nil,
         verifierProfileState: String? = nil,
         scannerUX: ScannerDecisionUX? = nil,
+        navigationContract: ScannerNavigationContract? = nil,
         signals: [TrustLayerSignal] = [],
         openAllowed: Bool? = nil
     ) {
@@ -577,6 +631,7 @@ struct ScanResult: Identifiable, Equatable, Codable {
         self.cacheExpiresAt = cacheExpiresAt
         self.verifierProfileState = verifierProfileState
         self.scannerUX = scannerUX
+        self.navigationContract = navigationContract
         self.signals = signals
         self.openAllowed = openAllowed
     }

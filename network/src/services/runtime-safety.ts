@@ -1,4 +1,5 @@
 import { Effect } from "effect"
+import type { GovernanceProjection } from "../contracts.js"
 
 export type RuntimeSafetyStatus =
   | "clear"
@@ -12,6 +13,7 @@ export interface RuntimeSafetyInput {
   readonly finalUrl?: string
   readonly observedRedirectHops?: number
   readonly observedAt: Date
+  readonly governance?: GovernanceProjection
 }
 
 export interface RuntimeSafetyVerdict {

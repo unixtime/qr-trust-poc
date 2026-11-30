@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -123,9 +124,13 @@ const RESTORE_AUTOMATION_EVIDENCE_CONTRACT = fileURLToPath(
     import.meta.url,
   ),
 )
+const REFERENCE_RESTORE_PACKET = fileURLToPath(new URL(
+  "../../../docs/public/network-contracts/examples/restore-automation-evidence-reference.json",
+  import.meta.url,
+))
 const RESTORE_AUTOMATION_EVIDENCE_PACKET = fileURLToPath(
   new URL(
-    "../../../docs/public/network-contracts/examples/restore-automation-evidence-reference.json",
+    "../../../docs/public/network-contracts/examples/restore-automation-evidence-production-drill.json",
     import.meta.url,
   ),
 )
@@ -136,6 +141,12 @@ const PACKAGED_DEPLOYMENT_APPROVAL_EVIDENCE_CONTRACT = fileURLToPath(
   ),
 )
 const PACKAGED_DEPLOYMENT_APPROVAL_EVIDENCE_PACKET = fileURLToPath(
+  new URL(
+    "../../../docs/public/network-contracts/examples/packaged-deployment-approval-evidence-production-drill.json",
+    import.meta.url,
+  ),
+)
+const REFERENCE_PACKAGED_DEPLOYMENT_APPROVAL_EVIDENCE_PACKET = fileURLToPath(
   new URL(
     "../../../docs/public/network-contracts/examples/packaged-deployment-approval-evidence-reference.json",
     import.meta.url,
@@ -160,7 +171,9 @@ const program = Effect.gen(function* () {
     postgresDatabaseUrl: "postgres://qrtrust.example/reference",
     migrationLedgerEnabled: true,
     restoreAutomationDocumented: true,
+    restoreAutomationEvidence: JSON.parse(readFileSync(RESTORE_AUTOMATION_EVIDENCE_PACKET, "utf8")),
     packagedDeploymentOwnershipDocumented: true,
+    packagedDeploymentApprovalEvidence: JSON.parse(readFileSync(PACKAGED_DEPLOYMENT_APPROVAL_EVIDENCE_PACKET, "utf8")),
     natsUrl: "nats://qrtrust.example:4222",
     managedKeyMaterialProvider: "managed://qrtrust/key-material",
     managedSigningCustodyProvider: "managed://qrtrust/signing-custody",
@@ -358,6 +371,14 @@ const program = Effect.gen(function* () {
   yield* assertSmoke(
     bundle.report.status === "ready_for_production_drill",
     "bundle should summarize the readiness report status",
+  )
+  yield* assertSmoke(
+    throwsMismatchedRestorePacket(),
+    "a complete reference packet cannot replace the bound production restore packet",
+  )
+  yield* assertSmoke(
+    throwsMismatchedPackagedDeploymentApprovalPacket(),
+    "a complete reference packet cannot replace the bound production approval packet",
   )
   yield* assertSmoke(
     DEPLOYMENT_READINESS_BUNDLE_FILE_ROLES.every((role) =>
@@ -627,6 +648,24 @@ const throwsMalformedRestoreAutomationEvidencePacket = (): boolean => {
   }
 }
 
+const throwsMismatchedPackagedDeploymentApprovalPacket = (): boolean => {
+  try {
+    makeDeploymentReadinessBundle({
+      rootDir: ROOT_DIR,
+      generatedAt: "2026-05-20T00:00:00.000Z",
+      reportJsonPath: REPORT_JSON,
+      files: bundleFileSources({
+        packaged_deployment_approval_evidence_packet: REFERENCE_PACKAGED_DEPLOYMENT_APPROVAL_EVIDENCE_PACKET,
+      }),
+    })
+    return false
+  } catch (error) {
+    return error instanceof Error && error.message.includes(
+      "The bundled production packaged deployment approval packet does not match",
+    )
+  }
+}
+
 const throwsMalformedPackagedDeploymentApprovalEvidencePacket = (): boolean => {
   try {
     makeDeploymentReadinessBundle({
@@ -683,6 +722,22 @@ const throwsMalformedSigningCustodyPublicationAuditExport = (): boolean => {
       && error.message.includes(
         "signing_custody_publication_audit_export failed semantic validation",
       )
+  }
+}
+
+const throwsMismatchedRestorePacket = (): boolean => {
+  try {
+    makeDeploymentReadinessBundle({
+      rootDir: ROOT_DIR,
+      generatedAt: "2026-05-20T00:00:00.000Z",
+      reportJsonPath: REPORT_JSON,
+      files: bundleFileSources({ restore_automation_evidence_packet: REFERENCE_RESTORE_PACKET }),
+    })
+    return false
+  } catch (error) {
+    return error instanceof Error && error.message.includes(
+      "bundled production restore evidence packet does not match",
+    )
   }
 }
 

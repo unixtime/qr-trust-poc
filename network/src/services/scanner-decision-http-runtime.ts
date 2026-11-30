@@ -32,6 +32,7 @@ export interface ScannerDecisionHttpRuntimeOptions {
   readonly host?: string
   readonly port?: number
   readonly bodyLimitBytes?: number
+  readonly useServerClock?: boolean
 }
 
 export interface ScannerDecisionHttpRuntimeHandle {
@@ -84,6 +85,7 @@ export const startScannerDecisionHttpRuntime = async (
       host,
       port,
       bodyLimitBytes,
+      useServerClock: options.useServerClock ?? false,
     })
   })
 
@@ -141,7 +143,7 @@ const routeRequest = async (
   > &
     Pick<
       Required<ScannerDecisionHttpRuntimeOptions>,
-      "host" | "port" | "bodyLimitBytes"
+      "host" | "port" | "bodyLimitBytes" | "useServerClock"
     >,
 ): Promise<void> => {
   try {
@@ -164,7 +166,7 @@ const routeRequest = async (
 
     if (request.method === "POST" && requestUrl.pathname === "/scanner/decisions") {
       const body = await readJsonBody(request, options.bodyLimitBytes)
-      const input = parseScannerDecisionRequest(body)
+      const input = parseScannerDecisionRequest(body, options.useServerClock)
       const result = await Effect.runPromise(
         Effect.either(options.scanner.decide(input)),
       )
@@ -232,6 +234,7 @@ const readJsonBody = async (
 
 const parseScannerDecisionRequest = (
   body: unknown,
+  useServerClock = false,
 ): ScannerDecisionInput => {
   if (!isRecord(body)) {
     throw new HttpRequestError(
@@ -251,8 +254,9 @@ const parseScannerDecisionRequest = (
   }
 
   const observedAtInput = body.observed_at ?? body.observedAt
-  const observedAt =
-    observedAtInput === undefined ? new Date() : parseObservedAt(observedAtInput)
+  const requestedTime =
+    observedAtInput === undefined ? undefined : parseObservedAt(observedAtInput)
+  const observedAt = useServerClock ? new Date() : requestedTime ?? new Date()
   const issuerHintHost = optionalString(body.issuer_hint_host ?? body.issuerHintHost)
 
   return {

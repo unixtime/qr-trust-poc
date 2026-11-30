@@ -4,8 +4,14 @@
 .DS_Store
 archive
 private
+local
 
-backend/.env
+# Compose reads local settings at runtime. Keep them out of image builds.
+**/.env
+**/.env.*
+**/*.env.local
+!**/.env.example
+
 backend/.venv
 backend/__pycache__
 backend/**/*.pyc

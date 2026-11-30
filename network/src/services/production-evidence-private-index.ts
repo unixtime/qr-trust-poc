@@ -36,6 +36,10 @@ export interface ProductionEvidencePrivateIndexConfig {
   readonly operatorEvidenceIndex: OperatorEvidenceIndex
 }
 
+type ProductionEvidencePrivateTemplateConfig = Omit<ProductionEvidencePrivateIndexConfig, "operatorEvidenceIndex"> & {
+  readonly operatorEvidenceIndex?: OperatorEvidenceIndex
+}
+
 export interface ProductionEvidencePrivateIndexTemplateSummary {
   readonly controls_total: number
   readonly controls_satisfied: number
@@ -63,7 +67,7 @@ export interface ProductionEvidencePrivateIndexTemplate {
   readonly generated_at: string
   readonly status: ProductionEvidencePrivateIndexTemplateStatus
   readonly requirements_id: string
-  readonly source_operator_evidence_index_id: string
+  readonly source_operator_evidence_index_id?: string
   readonly collection_template_id: string
   readonly summary: ProductionEvidencePrivateIndexTemplateSummary
   readonly controls: ReadonlyArray<ProductionEvidencePrivateIndexTemplateControl>
@@ -101,36 +105,43 @@ export interface ProductionEvidencePrivateIndexValidationReport {
 }
 
 export const makeProductionEvidencePrivateIndexTemplate = (
-  config: ProductionEvidencePrivateIndexConfig,
+  config: ProductionEvidencePrivateTemplateConfig,
 ): ProductionEvidencePrivateIndexTemplate => {
-  assertInputs(config)
-
   const collectionTemplate = makeCollectionTemplate(config)
-  const gapReport = makeProductionEvidenceGapReport({
+  const gapReport = config.operatorEvidenceIndex ? makeProductionEvidenceGapReport({
     generatedAt: config.generatedAt,
     requirements: config.requirements,
     operatorEvidenceIndex: config.operatorEvidenceIndex,
-  })
-  const controls = gapReport.controls.map((control) =>
+  }) : undefined
+  const gaps = gapReport?.controls ?? config.requirements.controls.map((control) => ({
+    ...control,
+    provided_refs: 0,
+    missing_refs: control.minimum_refs,
+  }))
+  const controls = gaps.map((control) =>
     makeTemplateControl(control, collectionTemplate.controls),
   )
+  const totalRequired = controls.reduce((sum, control) => sum + control.required_ref_count, 0)
+  const missing = gapReport?.summary.refs_missing ?? totalRequired
   const status: ProductionEvidencePrivateIndexTemplateStatus =
-    gapReport.summary.refs_missing > 0 ? "needs_private_refs" : "ready_template"
+    missing > 0 ? "needs_private_refs" : "ready_template"
 
   return {
     artifact_type: "production_evidence_private_index_template",
     generated_at: config.generatedAt,
     status,
     requirements_id: config.requirements.requirements_id,
-    source_operator_evidence_index_id: config.operatorEvidenceIndex.index_id,
+    ...(config.operatorEvidenceIndex
+      ? { source_operator_evidence_index_id: config.operatorEvidenceIndex.index_id }
+      : {}),
     collection_template_id: collectionTemplate.template_id,
     summary: {
-      controls_total: gapReport.summary.controls_total,
-      controls_satisfied: gapReport.summary.controls_satisfied,
-      controls_needing_refs: gapReport.summary.controls_missing_refs,
-      refs_required: gapReport.summary.refs_required,
-      refs_provided: gapReport.summary.refs_provided,
-      refs_missing: gapReport.summary.refs_missing,
+      controls_total: controls.length,
+      controls_satisfied: gapReport?.summary.controls_satisfied ?? 0,
+      controls_needing_refs: gapReport?.summary.controls_missing_refs ?? controls.length,
+      refs_required: totalRequired,
+      refs_provided: gapReport?.summary.refs_provided ?? 0,
+      refs_missing: missing,
     },
     controls,
     guardrails: [
@@ -139,7 +150,7 @@ export const makeProductionEvidencePrivateIndexTemplate = (
       "Do not paste secrets, key material, bearer tokens, or private evidence bodies into refs.",
       "Each private evidence ref must be reviewed by the required operational role.",
     ],
-    next_actions: makeTemplateNextActions(gapReport.summary.refs_missing),
+    next_actions: makeTemplateNextActions(missing),
   }
 }
 
@@ -193,7 +204,7 @@ export const makeProductionEvidencePrivateIndexValidationReport = (
   }
 }
 
-const makeCollectionTemplate = (config: ProductionEvidencePrivateIndexConfig) =>
+const makeCollectionTemplate = (config: Pick<ProductionEvidencePrivateIndexConfig, "generatedAt" | "requirements">) =>
   makeProductionEvidenceCollectionTemplate({
     templateId: "production-evidence-private-index-template:reference",
     generatedAt: config.generatedAt,
@@ -201,7 +212,8 @@ const makeCollectionTemplate = (config: ProductionEvidencePrivateIndexConfig) =>
   })
 
 const makeTemplateControl = (
-  control: ProductionEvidenceGapControl,
+  control: Pick<ProductionEvidenceGapControl, "control_id" | "title" | "evidence_owner" |
+    "minimum_review_role" | "minimum_refs" | "provided_refs" | "missing_refs" | "required_artifacts">,
   templateControls: ReadonlyArray<ProductionEvidenceCollectionControl>,
 ): ProductionEvidencePrivateIndexTemplateControl => {
   const templateControl = templateControls.find(

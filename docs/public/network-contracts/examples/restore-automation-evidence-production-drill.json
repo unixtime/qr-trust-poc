@@ -1,0 +1,97 @@
+{
+  "artifact_type": "restore_automation_evidence_packet",
+  "packet_id": "restore-automation-evidence:synthetic-production-drill:2026-05-21",
+  "generated_at": "2026-05-21T00:00:00Z",
+  "claim_mode": "production_candidate",
+  "backup_artifact": {
+    "artifact_id": "synthetic-paired-archive",
+    "storage_ref": "ops://qrtrust/fixtures/restore-automation/archive",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "created_at": "2026-05-21T00:00:00Z",
+    "retention_policy": "Synthetic retention policy for the production drill fixture.",
+    "encryption_mode": "Synthetic encryption control for the production drill fixture."
+  },
+  "recovery_objective": {
+    "rpo_minutes": 15,
+    "rto_minutes": 60,
+    "owner": "Synthetic drill operator",
+    "escalation_ref": "ops://qrtrust/fixtures/restore-automation/escalation"
+  },
+  "drills": [
+    {
+      "drill_id": "scheduled_backup_created",
+      "objective": "Exercise the production-candidate packet validator using the scheduled_backup_created fixture.",
+      "command_ref": "ops://qrtrust/fixtures/restore-automation/scheduled_backup_created/command",
+      "started_at": "2026-05-21T00:00:00Z",
+      "completed_at": "2026-05-21T00:05:00Z",
+      "status": "passed",
+      "evidence_refs": [
+        {
+          "label": "Synthetic drill result",
+          "uri": "ops://qrtrust/fixtures/restore-automation/scheduled_backup_created/result",
+          "owner": "Synthetic drill operator",
+          "reviewed_at": "2026-05-21"
+        }
+      ]
+    },
+    {
+      "drill_id": "scratch_restore_completed",
+      "objective": "Exercise the production-candidate packet validator using the scratch_restore_completed fixture.",
+      "command_ref": "ops://qrtrust/fixtures/restore-automation/scratch_restore_completed/command",
+      "started_at": "2026-05-21T00:10:00Z",
+      "completed_at": "2026-05-21T00:25:00Z",
+      "status": "passed",
+      "evidence_refs": [
+        {
+          "label": "Synthetic drill result",
+          "uri": "ops://qrtrust/fixtures/restore-automation/scratch_restore_completed/result",
+          "owner": "Synthetic drill operator",
+          "reviewed_at": "2026-05-21"
+        }
+      ]
+    },
+    {
+      "drill_id": "migration_rollback_rehearsed",
+      "objective": "Exercise the production-candidate packet validator using the migration_rollback_rehearsed fixture.",
+      "command_ref": "ops://qrtrust/fixtures/restore-automation/migration_rollback_rehearsed/command",
+      "started_at": "2026-05-21T00:30:00Z",
+      "completed_at": "2026-05-21T00:45:00Z",
+      "status": "passed",
+      "evidence_refs": [
+        {
+          "label": "Synthetic drill result",
+          "uri": "ops://qrtrust/fixtures/restore-automation/migration_rollback_rehearsed/result",
+          "owner": "Synthetic drill operator",
+          "reviewed_at": "2026-05-21"
+        }
+      ]
+    },
+    {
+      "drill_id": "operator_failover_handoff",
+      "objective": "Exercise the production-candidate packet validator using the operator_failover_handoff fixture.",
+      "command_ref": "ops://qrtrust/fixtures/restore-automation/operator_failover_handoff/command",
+      "started_at": "2026-05-21T00:50:00Z",
+      "completed_at": "2026-05-21T01:05:00Z",
+      "status": "passed",
+      "evidence_refs": [
+        {
+          "label": "Synthetic drill result",
+          "uri": "ops://qrtrust/fixtures/restore-automation/operator_failover_handoff/result",
+          "owner": "Synthetic drill operator",
+          "reviewed_at": "2026-05-21"
+        }
+      ]
+    }
+  ],
+  "guardrails": {
+    "postgres_authoritative": true,
+    "restore_targets_scratch_only": true,
+    "no_secret_material": true,
+    "destructive_restore_requires_operator_approval": true
+  },
+  "reviewer": {
+    "name": "Synthetic drill reviewer",
+    "role": "Production drill fixture reviewer",
+    "reviewed_at": "2026-05-21"
+  }
+}

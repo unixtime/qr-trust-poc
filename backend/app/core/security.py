@@ -1,10 +1,8 @@
-from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple
 import base64
 import logging
 
 import bcrypt
-from jose import JWTError, jwt
 
 from backend.app.core.config import config
 from cryptography.hazmat.primitives.asymmetric import rsa, padding
@@ -167,45 +165,3 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
         plain_password.encode("utf-8"),
         hashed_password.encode("utf-8"),
     )
-
-
-# JWT Token Handling
-def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
-    """
-    Generate a JWT access token.
-    
-    Args:
-        data: Payload data to include in the token
-        expires_delta: Token expiration time
-        
-    Returns:
-        str: JWT token
-    """
-    logger.debug(f"Creating access token for user ID: {data.get('sub')}")
-    
-    to_encode = data.copy()
-    expire = datetime.now(timezone.utc) + (expires_delta or timedelta(minutes=config.ACCESS_TOKEN_EXPIRE_MINUTES))
-    to_encode.update({"exp": expire})
-    encoded_jwt = jwt.encode(to_encode, config.SECRET_KEY, algorithm=config.ALGORITHM)
-    return encoded_jwt
-
-
-def verify_access_token(token: str) -> Optional[dict]:
-    """
-    Decode and verify a JWT token.
-    
-    Args:
-        token: The JWT token to verify
-        
-    Returns:
-        Optional[dict]: Decoded token payload if valid, None otherwise
-    """
-    try:
-        payload = jwt.decode(token, config.SECRET_KEY, algorithms=[config.ALGORITHM])
-        return payload
-    except JWTError as e:
-        logger.warning(f"Invalid JWT token: {str(e)}")
-        return None
-    except Exception as e:
-        logger.error(f"Error verifying token: {str(e)}", exc_info=True)
-        return None

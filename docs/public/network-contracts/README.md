@@ -216,15 +216,18 @@ Every entry links to the contract itself. Schemas, the reference SQL, and the
   `operator_backed`, every evidence ref to use the `ops://qrtrust/` scheme,
   and every evidence ref to name its reviewer role.
 - The reference-network handoff bundle fingerprints the generated production
-  evidence collection template and gap report alongside adoption, readiness,
-  and operator evidence indexes. That makes missing operator-owned refs visible
-  during review without converting a public local report into production proof.
+  evidence collection template, gap report, and intake report alongside
+  adoption, readiness, and operator evidence indexes. The overall production
+  review status reflects intake blockers even when the adoption and readiness
+  drills pass.
   The handoff keeps the general reference operator evidence packet separate
   from the production-candidate operator evidence packet and verifies that the
   collection template matches the production requirements and that the
   production evidence gap report matches the production requirements plus that
-  production-candidate index. A stale collection template, stale gap report, or
-  mismatched evidence index should fail before a reviewer receives the bundle.
+  production-candidate index. It revalidates the intake report against those
+  inputs and compares the readiness reports with their bundle fingerprints.
+  Missing intake and inconsistent attachments prevent the handoff from being
+  written.
 - The production evidence intake report is the final pre-review gate for the
   operator packet. It rejects incomplete gap reports, stale template or gap
   inputs, placeholder refs, duplicate evidence URIs, and unsatisfied

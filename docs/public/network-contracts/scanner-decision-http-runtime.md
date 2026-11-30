@@ -58,12 +58,23 @@ Rules:
 - Both snake-case and camel-case field names are accepted for scanner clients
   that cannot easily normalize request JSON.
 
+### QRTrust lab clients
+
+The browser and iPhone lab clients use the FastAPI scanner endpoint. Their
+request carries `qr_payload`. They read `open_allowed` and use the nested
+`contract` when it is present. The TypeScript reference runtime expects
+`payload` and returns the decision contract at the top level. The two endpoints
+share a path and require distinct client integrations. Any adapter must
+preserve the reference decision and its reasons, and deny opening on red
+before evaluating a hold.
+
 ## Source-of-Truth Boundary
 
-The runtime reads:
+The packaged runtime reads:
 
 - `qr_trust.verifier_cache_entries` through the verifier-cache port
-- runtime-safety provider observations through the runtime-safety port
+- `qr_trust.runtime_observations` and the configured provider's registration
+  through the runtime-safety port
 
 The runtime writes:
 
@@ -75,7 +86,7 @@ The runtime must not:
 - query root, delegated-authority, issuer, or destination-policy source tables
   during a scanner request
 - publish source governance artifacts
-- enqueue NATS propagation events as part of the request path
+- enqueue governance-propagation events as part of the request path
 - treat Redis or NATS as authoritative trust state
 
 Postgres remains the durable authority for trust-network state. NATS is a
@@ -101,6 +112,10 @@ discipline:
 - positive green decisions require issuer legitimacy, destination binding,
   runtime safety, and acceptable verifier-cache freshness
 
+Clients must treat red as a navigation block. The reference runtime can return
+`hold_to_open.required: true` alongside a red decision. A completed hold never
+overrides the red result.
+
 ## Environment
 
 The reference runtime uses these inputs:
@@ -110,10 +125,60 @@ QRTRUST_NETWORK_DATABASE_URL=postgres://publisher:publisher@127.0.0.1:5432/qrtru
 QRTRUST_SCANNER_DECISION_HOST=127.0.0.1
 QRTRUST_SCANNER_DECISION_PORT=8090
 QRTRUST_SCANNER_VERIFIER_ID=verifier:reference-http-runtime
+QRTRUST_SCANNER_RUNTIME_PROVIDER_ID=
 ```
 
 The production verifier ID should identify the scanner fleet or verifier cache
 profile whose derived state is being used.
+
+Set `QRTRUST_SCANNER_RUNTIME_PROVIDER_ID` to the ID of an active runtime
+provider. The packaged runtime evaluates freshness using the server clock.
+It uses the latest observation for the exact scanned URL and governance scope.
+The observation's final URL must match the bound destination, its provider
+response must be usable, and both the observation expiry and the registered
+provider TTL must still be current. An unset provider, unscoped legacy
+observation, or unavailable evidence results in caution for a bound destination.
+
+### Compose runtime services
+
+Start the migrated API and NATS workers in the Compose project. Then add
+`compose.runtime-evidence.yml` to launch the internal scanner. Set
+`QRTRUST_SCANNER_DATABASE_URL_SECRET_FILE` to a file containing the scanner's
+Postgres connection URL. Set `QRTRUST_SCANNER_VERIFIER_ID` to the ID used by
+the verifier-cache worker for the scanner fleet.
+
+```sh
+docker compose -f compose.yml -f compose.nats.yml -f compose.runtime-evidence.yml \
+  up -d --build --wait network-scanner-http
+```
+
+The service listens on `http://network-scanner-http:8090` within the project
+network and publishes no host port. Its health check confirms the HTTP
+process is responding. Verify a scan with a populated cache to confirm
+database and provider readiness.
+
+Keep the host secret directory restricted and make each file readable by the
+container user. Compose file-backed secrets retain the source file's
+permissions. The scanner and one-shot collector mount distinct database URL
+files. [Docker Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets) ·
+[Compose file-backed secret permissions](https://docs.docker.com/reference/compose-file/services/#secrets)
+
+Provision a dedicated scanner login after applying the network schema.
+The following grants cover the cache, scoped observations, provider
+registration, and append-only decision records. Grant database connection
+separately if it is restricted in your environment.
+
+```sql
+grant usage on schema qr_trust to qr_scanner_http;
+grant select on qr_trust.verifier_cache_entries, qr_trust.runtime_observations
+  to qr_scanner_http;
+grant select (provider_id, status, verdict_ttl_seconds)
+  on qr_trust.runtime_safety_providers to qr_scanner_http;
+grant insert on qr_trust.scanner_decisions, qr_trust.event_outbox
+  to qr_scanner_http;
+grant select (decision_id) on qr_trust.scanner_decisions to qr_scanner_http;
+grant select (event_id) on qr_trust.event_outbox to qr_scanner_http;
+```
 
 ## Verification
 

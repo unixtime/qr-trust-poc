@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto"
+
 import { assertEvidenceReviewDate } from "./evidence-review.js"
 
 export const PACKAGED_DEPLOYMENT_REQUIRED_GATES = [
@@ -118,6 +120,9 @@ const SHA256_RE = /^[a-f0-9]{64}$/
 const SAFE_REF_RE = /^(docs\/public\/|network\/|ops:\/\/qrtrust\/)/
 const PRIVATE_MATERIAL_RE =
   /BEGIN PRIVATE KEY|END PRIVATE KEY|pem:\/\/|env:\/\/|file:\/\/|private[_-]?key|password|bearer|api[_-]?key/i
+
+export const packagedDeploymentApprovalPacketSha256 = (packet: unknown): string =>
+  createHash("sha256").update(JSON.stringify(packet)).digest("hex")
 
 export const makePackagedDeploymentApprovalEvidencePacket = (
   config: PackagedDeploymentApprovalEvidencePacketConfig,

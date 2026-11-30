@@ -11,17 +11,12 @@ import {
   type ProductionEvidencePrivateIndexValidationReport,
   type ProductionEvidenceRequirements,
 } from "../index.js"
+import { requireProductionEvidenceIndexPath } from "./production-evidence-index-input.js"
 
 const ROOT_DIR = fileURLToPath(new URL("../../../", import.meta.url))
 const DEFAULT_REQUIREMENTS_PATH = fileURLToPath(
   new URL(
     "../../../docs/public/network-contracts/examples/production-evidence-requirements-reference.json",
-    import.meta.url,
-  ),
-)
-const DEFAULT_OPERATOR_INDEX_PATH = fileURLToPath(
-  new URL(
-    "../../../docs/public/network-contracts/examples/operator-evidence-index-production-candidate.json",
     import.meta.url,
   ),
 )
@@ -42,9 +37,7 @@ const program = Effect.gen(function* () {
   const requirementsPath =
     process.env.QRTRUST_PRODUCTION_EVIDENCE_REQUIREMENTS_JSON ??
     DEFAULT_REQUIREMENTS_PATH
-  const operatorIndexPath =
-    process.env.QRTRUST_PRODUCTION_EVIDENCE_INDEX_JSON ??
-    DEFAULT_OPERATOR_INDEX_PATH
+  const operatorIndexPath = requireProductionEvidenceIndexPath()
   const jsonOutputPath =
     process.env.QRTRUST_PRODUCTION_EVIDENCE_PRIVATE_INDEX_CHECK_JSON ??
     DEFAULT_JSON_OUTPUT

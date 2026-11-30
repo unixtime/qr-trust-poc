@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto"
+
 import { assertEvidenceReviewDate } from "./evidence-review.js"
 
 export const RESTORE_AUTOMATION_REQUIRED_DRILLS = [
@@ -84,6 +86,9 @@ export interface RestoreAutomationEvidencePacketConfig {
   readonly guardrails: RestoreAutomationGuardrails
   readonly reviewer: RestoreAutomationReviewer
 }
+
+export const restoreAutomationPacketSha256 = (packet: unknown): string =>
+  createHash("sha256").update(JSON.stringify(packet)).digest("hex")
 
 const SAFE_REF_RE = /^(docs\/public\/|network\/|ops:\/\/qrtrust\/)/
 const OPS_REF_RE = /^ops:\/\/qrtrust\//

@@ -51,6 +51,21 @@ make network-readiness-report-production
 The template should still produce `blocked_for_production` until real operator
 controls replace the empty values and `false` booleans. A configured control is
 not enough by itself: production pass checks also require evidence references.
+Restore readiness also requires the production-candidate restore evidence
+packet for the target deployment. Set
+`QRTRUST_DEPLOYMENT_READINESS_RESTORE_AUTOMATION_EVIDENCE_PACKET` to that
+packet when generating both the report and bundle. The report records a
+digest of the parsed packet, and the bundle checks it against the attached
+packet. The production drill target uses a synthetic packet to test this
+workflow.
+
+Packaged deployment ownership also requires a production-candidate approval
+packet for the target artifact and environment. Set
+`QRTRUST_DEPLOYMENT_READINESS_PACKAGED_DEPLOYMENT_APPROVAL_EVIDENCE_PACKET`
+to the operator-owned packet for both the report and bundle. The gate validates
+the packet's review roles, deployment checks, and rollback acceptance. The
+bundle checks its digest against the report. The production drill exercises
+this gate with synthetic approvals.
 Reference mode defaults scanner-decision persistence to enabled so local drills
 remain useful; production mode does not. In production, explicitly set
 `QRTRUST_SCANNER_DECISION_PERSISTENCE_ENABLED=true` only after scanner-visible
@@ -104,7 +119,9 @@ Missing controls become blocking checks instead of warnings.
 | `QRTRUST_NETWORK_DATABASE_URL` | Postgres source of truth | Dedicated QR trust database, not another app's database |
 | `QRTRUST_MIGRATION_LEDGER_ENABLED` | Migration ledger | Schema changes are gated through a checksum ledger |
 | `QRTRUST_RESTORE_AUTOMATION_DOCUMENTED` | Backup and restore | Backup, restore drill, and rollback ownership are documented |
+| `QRTRUST_DEPLOYMENT_READINESS_RESTORE_AUTOMATION_EVIDENCE_PACKET` | Restore evidence packet | Valid production-candidate packet with the target deployment's reviewed restore evidence |
 | `QRTRUST_PACKAGED_DEPLOYMENT_OWNERSHIP_DOCUMENTED` | Packaged deployment | Deployable artifacts, image provenance, release approval, promotion, and rollback owners are documented |
+| `QRTRUST_DEPLOYMENT_READINESS_PACKAGED_DEPLOYMENT_APPROVAL_EVIDENCE_PACKET` | Packaged deployment approval packet | Valid production-candidate approval packet for the target artifact and environment |
 | `QRTRUST_NETWORK_NATS_URL` | Propagation | NATS JetStream is available for durable state-change notification |
 | `QRTRUST_MANAGED_KEY_MATERIAL_PROVIDER` | Public key material | Verifier cache uses a managed source for public verification material |
 | `QRTRUST_MANAGED_SIGNING_CUSTODY_PROVIDER` | Signing custody | Artifact signing is backed by KMS, HSM, or equivalent managed custody |

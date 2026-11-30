@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto"
+
 import { Effect } from "effect"
 
 import type { NetworkError } from "../errors.js"
@@ -10,7 +12,7 @@ import type {
 } from "./event-outbox-publisher.js"
 
 export interface EventOutboxClaimInput {
-  readonly worker_id: string
+  readonly claim_id: string
   readonly batch_size: number
   readonly claimed_at: Date
   readonly claim_expires_at: Date
@@ -24,10 +26,12 @@ export interface EventOutboxWorkerStoreShape {
   readonly markPublished: (
     successes: ReadonlyArray<EventOutboxPublishSuccess>,
     publishedAt: Date,
+    claimId: string,
   ) => Effect.Effect<number, NetworkError>
   readonly markFailed: (
     failures: ReadonlyArray<EventOutboxPublishFailure>,
     failedAt: Date,
+    claimId: string,
   ) => Effect.Effect<number, NetworkError>
 }
 
@@ -69,8 +73,9 @@ export const makeEventOutboxWorker = (
       Effect.gen(function* () {
         const claimedAt = now()
         const claimExpiresAt = new Date(claimedAt.getTime() + claimTtlMs)
+        const claimId = `${options.worker_id}/${randomUUID()}`
         const rows = yield* store.claimPending({
-          worker_id: options.worker_id,
+          claim_id: claimId,
           batch_size: batchSize,
           claimed_at: claimedAt,
           claim_expires_at: claimExpiresAt,
@@ -86,11 +91,11 @@ export const makeEventOutboxWorker = (
         const markedPublished =
           publishReport.successes.length === 0
             ? 0
-            : yield* store.markPublished(publishReport.successes, completedAt)
+            : yield* store.markPublished(publishReport.successes, completedAt, claimId)
         const markedFailed =
           publishReport.failures.length === 0
             ? 0
-            : yield* store.markFailed(publishReport.failures, completedAt)
+            : yield* store.markFailed(publishReport.failures, completedAt, claimId)
 
         return {
           worker_id: options.worker_id,

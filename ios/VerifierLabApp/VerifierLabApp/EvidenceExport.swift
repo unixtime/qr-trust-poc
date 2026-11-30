@@ -59,16 +59,18 @@ enum EvidencePacketExporter {
             recentResults: recentResults,
             activeVerifierProfileState: activeVerifierProfileState
         )
-        let scannerMatches = scannerResults.compactMap { result -> (ScannerEvidenceMapping, ScanResult)? in
+        let scannerMatches = scannerResults.compactMap { result -> (ScannerEvidenceMapping, ScanResult, String)? in
             guard let mapping = scannerMapping(for: result, activeVerifierProfileState: activeVerifierProfileState) else {
                 return nil
             }
-            return (mapping, result)
+            return (mapping, result, "scan_result")
         }
 
         var seenScannerFixtures = Set<String>()
-        let reviewerScannerFixtures = reviewerScannerProfileFixtures(generatedAt: generatedAt)
-        for (mapping, result) in scannerMatches + reviewerScannerFixtures where seenScannerFixtures.insert(mapping.fixtureID).inserted {
+        let reviewerScannerFixtures = reviewerScannerProfileFixtures(generatedAt: generatedAt).map {
+            (mapping, result) in (mapping, result, "reference_fixture")
+        }
+        for (mapping, result, origin) in scannerMatches + reviewerScannerFixtures where seenScannerFixtures.insert(mapping.fixtureID).inserted {
             let screenshotURL = try writeScannerImage(
                 name: mapping.screenshotName,
                 title: result.title,
@@ -97,6 +99,7 @@ enum EvidencePacketExporter {
             manifestEntries.append([
                 "fixture_id": mapping.fixtureID,
                 "kind": "scanner",
+                "origin": origin,
                 "decision_state": mapping.decisionState,
                 "decision_color": mapping.decisionColor,
                 "verifier_profile_state": result.verifierProfileState ?? activeVerifierProfileState,
@@ -110,9 +113,10 @@ enum EvidencePacketExporter {
             providerProfile: providerProfile,
             importedProviderProfile: importedProviderProfile,
             providerStatus: providerStatus
-        ) + reviewerProviderEvidenceMappings()
+        ).map { ($0, "provider_state") }
+        let reviewerProviderFixtures = reviewerProviderEvidenceMappings().map { ($0, "reference_fixture") }
         var seenProviderFixtures = Set<String>()
-        for mapping in providerMatches where seenProviderFixtures.insert(mapping.fixtureID).inserted {
+        for (mapping, origin) in providerMatches + reviewerProviderFixtures where seenProviderFixtures.insert(mapping.fixtureID).inserted {
             let screenshotURL = try writeProviderImage(mapping: mapping, directoryURL: directoryURL)
             let accessibilityURL = try writeText(
                 providerAccessibilityTrace(mapping: mapping),
@@ -124,6 +128,7 @@ enum EvidencePacketExporter {
             manifestEntries.append([
                 "fixture_id": mapping.fixtureID,
                 "kind": "provider_profile",
+                "origin": origin,
                 "profile_state": mapping.profileState,
                 "expected_status": mapping.expectedStatus,
                 "screenshot": mapping.screenshotName,
@@ -138,6 +143,7 @@ enum EvidencePacketExporter {
         let manifestURL = try writeJSON(
             [
                 "packet": "qrtrust-ios-evidence-export",
+                "artifact_capture": "rendered_from_app_data",
                 "generated_at": isoDate(generatedAt),
                 "active_verifier_profile_state": activeVerifierProfileState,
                 "artifact_count": "\(exportedFiles.count)",
@@ -288,9 +294,24 @@ private extension EvidencePacketExporter {
                 tone: .red
             )
         }
-        if result.tone == .blocked
-            && (haystack.contains("resolver") || haystack.contains("final target") || haystack.contains("redirect"))
-        {
+        let redirectCause = result.residualVector?["redirect_flow"]?.cause
+        if redirectCause == "resolution-unavailable" {
+            guard result.tone == .blocked, result.verifierRefusedOpen,
+                  result.openableURL == nil, result.requiredHoldMilliseconds == nil else {
+                return nil
+            }
+            return ScannerEvidenceMapping(
+                fixtureID: "red_redirect_destination_unverified",
+                decisionState: "unknown",
+                decisionColor: "red",
+                screenshotName: "redirect-destination-unverified.png",
+                historyName: "history-redirect-destination-unverified.png",
+                accessibilityName: "accessibility-redirect-destination-unverified.txt",
+                badge: "Redirect unverified",
+                tone: .red
+            )
+        }
+        if result.tone == .blocked && redirectCause == "resolver-mismatch" {
             return ScannerEvidenceMapping(
                 fixtureID: "red_resolver_final_target_mismatch",
                 decisionState: "resolver_final_target_mismatch",
@@ -741,6 +762,8 @@ private extension EvidencePacketExporter {
         decision_color: \(mapping.decisionColor)
         status: \(mapping.decisionColor)
         verifier_profile_state: \(result.verifierProfileState ?? "active")
+        opening_refused: \(result.verifierRefusedOpen)
+        hold_required: \(result.requiredHoldMilliseconds != nil)
         title: \(result.title)
         message: \(result.message)
         destination: \(result.destination ?? "not provided")
@@ -778,8 +801,12 @@ private extension EvidencePacketExporter {
 
         make import-scanner-release-evidence-export SCANNER_RELEASE_EVIDENCE_SOURCE_DIR=<synced-folder>
 
-        The files use the exact names expected by the scanner-fleet and provider-profile evidence packets.
-        The export also includes reviewer-reference provider/profile fixtures so release evidence can be regenerated without reinstalling the app.
+        For an unverified redirect export, set QRTRUST_SCANNER_FLEET_EVIDENCE_PACKET
+        to the reviewed observed-navigation-v1 packet before importing.
+        Keep current captures in private storage until they are reviewed.
+        The manifest identifies entries rendered from a scan result, provider state, or a
+        bundled reference fixture. The exported images and text are generated by the app.
+        Use separately recorded screen and accessibility captures for physical-device evidence.
         """
     }
 

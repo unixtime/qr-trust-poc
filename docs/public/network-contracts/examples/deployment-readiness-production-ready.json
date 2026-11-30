@@ -41,7 +41,7 @@
       "layer": "Operations",
       "title": "Backup and restore automation",
       "status": "pass",
-      "evidence": "Restore automation is documented.",
+      "evidence": "Restore automation is documented and has a validated production-candidate packet.",
       "evidence_refs": [
         {
           "label": "Backup and restore drill",
@@ -49,14 +49,15 @@
           "owner": "QR Trust operator",
           "reviewed_at": "2026-05-20"
         }
-      ]
+      ],
+      "evidence_packet_sha256": "2ed83cf9f5d135fc469a3c95fc0f3f0b309cd809d9342d20f720aa6f23b202a7"
     },
     {
       "id": "packaged_deployment_ownership",
       "layer": "Operations",
       "title": "Packaged deployment ownership",
       "status": "pass",
-      "evidence": "Packaged deployment ownership is documented.",
+      "evidence": "Packaged deployment ownership is documented and has a validated production-candidate approval packet.",
       "evidence_refs": [
         {
           "label": "Packaged deployment ownership",
@@ -64,7 +65,8 @@
           "owner": "QR Trust operator",
           "reviewed_at": "2026-05-20"
         }
-      ]
+      ],
+      "evidence_packet_sha256": "64142e6372f825945e446c7af4987bc79aa6c9b7972504ecb016af01a0548d43"
     },
     {
       "id": "nats_propagation",

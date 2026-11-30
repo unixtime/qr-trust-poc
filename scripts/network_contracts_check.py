@@ -75,9 +75,11 @@ SCHEMA_EXAMPLE_MAP = {
     ],
     "restore-automation-evidence.schema.json": [
         "restore-automation-evidence-reference.json",
+        "restore-automation-evidence-production-drill.json",
     ],
     "packaged-deployment-approval-evidence.schema.json": [
         "packaged-deployment-approval-evidence-reference.json",
+        "packaged-deployment-approval-evidence-production-drill.json",
     ],
     "operator-evidence-index.schema.json": [
         "operator-evidence-index-reference.json",
@@ -284,6 +286,22 @@ SCANNER_FLEET_MINIMUM_FIXTURES = [
     "orange_stale_verifier_profile",
     "red_revoked_verifier_profile",
 ]
+
+OBSERVED_SCANNER_NAVIGATION = "observed-navigation-v1"
+OBSERVED_REDIRECT_FIXTURE = "red_redirect_destination_unverified"
+OBSERVED_SCANNER_FLEET_EXPECTATIONS = {
+    "green_verified_issuer": ("green", "verified_issuer"),
+    "red_expired_qr": ("red", "expired"),
+    "red_destination_mismatch": ("red", "destination_policy_mismatch"),
+    OBSERVED_REDIRECT_FIXTURE: ("red", "unknown"),
+    "orange_plain_url_unrecognized": ("orange", "plain_url_unrecognized"),
+    "orange_verifier_unavailable_visible_destination": (
+        "orange",
+        "verifier_unavailable_visible_destination",
+    ),
+    "orange_stale_verifier_profile": ("orange", "profile_stale"),
+    "red_revoked_verifier_profile": ("red", "profile_revoked"),
+}
 
 IOS_PROVIDER_PROFILE_EVIDENCE_FIXTURES = [
     "signed_profile_import_active",
@@ -1035,6 +1053,12 @@ def validate_scanner_fleet_evidence_semantics(
     if packet.get("artifact_type") != "scanner_fleet_evidence_packet":
         return
 
+    observed = packet.get("capture_semantics") == OBSERVED_SCANNER_NAVIGATION
+    if "capture_semantics" in packet and not observed:
+        raise ContractError(f"{instance_path.relative_to(ROOT)} unsupported capture semantics")
+    required_fixtures = (
+        OBSERVED_SCANNER_FLEET_EXPECTATIONS if observed else SCANNER_FLEET_MINIMUM_FIXTURES
+    )
     privacy = packet.get("privacy")
     if not isinstance(privacy, dict):
         raise ContractError(f"{instance_path.relative_to(ROOT)} privacy must be an object")
@@ -1079,7 +1103,7 @@ def validate_scanner_fleet_evidence_semantics(
 
     missing_fixtures = [
         fixture_id
-        for fixture_id in SCANNER_FLEET_MINIMUM_FIXTURES
+        for fixture_id in required_fixtures
         if fixture_id not in fixture_by_id
     ]
     if missing_fixtures:
@@ -1087,6 +1111,16 @@ def validate_scanner_fleet_evidence_semantics(
             f"{instance_path.relative_to(ROOT)} missing scanner fleet fixtures: "
             + ", ".join(missing_fixtures)
         )
+    if observed:
+        if len(fixture_by_id) != len(fixtures):
+            raise ContractError(f"{instance_path.relative_to(ROOT)} duplicates fixture ids")
+        for fixture_id, expectation in OBSERVED_SCANNER_FLEET_EXPECTATIONS.items():
+            fixture = fixture_by_id[fixture_id]
+            if (fixture.get("expected_color"), fixture.get("expected_state")) != expectation:
+                raise ContractError(
+                    f"{instance_path.relative_to(ROOT)} has an invalid required fixture expectation: "
+                    f"{fixture_id}"
+                )
 
     rows_by_fixture_id: dict[str, list[dict[str, Any]]] = {}
     for row in evidence_rows:
@@ -1097,7 +1131,7 @@ def validate_scanner_fleet_evidence_semantics(
 
     missing_rows = [
         fixture_id
-        for fixture_id in SCANNER_FLEET_MINIMUM_FIXTURES
+        for fixture_id in required_fixtures
         if fixture_id not in rows_by_fixture_id
     ]
     if missing_rows:
@@ -1132,6 +1166,18 @@ def validate_scanner_fleet_evidence_semantics(
             )
 
         row_reason_codes = row.get("reason_codes")
+        if observed and row.get("scanner_build") != packet["scanner_app"]["build_version"]:
+            raise ContractError(
+                f"{instance_path.relative_to(ROOT)} evidence row {row['fixture_id']} "
+                "uses a different scanner build"
+            )
+        if observed and row["fixture_id"] == OBSERVED_REDIRECT_FIXTURE and (
+            not isinstance(row_reason_codes, list) or "redirect_unobserved" not in row_reason_codes
+        ):
+            raise ContractError(
+                f"{instance_path.relative_to(ROOT)} unverified redirect evidence requires "
+                "redirect_unobserved"
+            )
         if (
             row.get("decision_state") in DESTINATION_BINDING_NOT_EVALUATED_STATES
             and isinstance(row_reason_codes, list)
@@ -1144,10 +1190,19 @@ def validate_scanner_fleet_evidence_semantics(
             )
 
         color = row.get("decision_color")
-        if color in {"orange", "red"} and row.get("hold_required") is not True:
+        if (color == "orange" or (color == "red" and not observed)) and (
+            row.get("hold_required") is not True
+        ):
             raise ContractError(
                 f"{instance_path.relative_to(ROOT)} evidence row {row['fixture_id']} "
                 "must require hold-to-open for non-green outcomes"
+            )
+        if observed and color == "red" and any(
+            row.get(field) is not False for field in ("opened_by_user", "hold_required", "hold_completed")
+        ):
+            raise ContractError(
+                f"{instance_path.relative_to(ROOT)} evidence row {row['fixture_id']} "
+                "must not open, offer a hold, or complete a hold"
             )
         if row.get("opened_by_user") is True and row.get("hold_required") is True:
             if row.get("hold_completed") is not True:

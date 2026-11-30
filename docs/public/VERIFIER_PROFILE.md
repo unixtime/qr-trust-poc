@@ -151,7 +151,9 @@ residual family blocks past `expires_at`.
 
 Current issuer state fields:
 
-- `verified_domains: list[str]`
+- `verified_domains: dict[str, datetime | None]`: canonical domain names mapped
+  to proof expiry, or `null` when no expiry is supplied. A legacy `list[str]`
+  is accepted and normalized to the equivalent all-`null` map.
 - `allow_subdomains: bool`
 - `certificate_active: bool`
 - `certificate_revoked: bool`
@@ -161,9 +163,9 @@ Optional lifecycle fields (the trust-store record supplies them on the scanned
 path; `POST /verifier/verify` accepts them inline so a rehearsal can express
 the same state):
 
-- `issuer_status: "active" | "suspended" | "revoked" | None`
+- `issuer_status: "active" | "suspended" | "revoked" | "expired" | None`
 - `issuer_record_issued_at: str | None`, `issuer_record_expires_at: str | None`
-- `key_state: "active" | "retired" | "revoked" | None`
+- `key_state: "active" | "retired" | "revoked" | "suspended" | None`
 - `key_not_before: str | None`, `key_not_after: str | None`
 - `key_revocation_reason: str | None`
 
@@ -176,13 +178,16 @@ Behavior:
 
 ## Key Lifecycle Contract
 
-A signing key is `active`, `retired`, or `revoked`, and an issuer is `active`,
-`suspended`, or `revoked`. The rules run in this order, and the first one that
-fires names the stage and cause:
+A scanner signing-key entry is `active`, `retired`, `revoked`, or `suspended`;
+an issuer record is `active`, `suspended`, `revoked`, or `expired`. These are
+projection states, not the separate management authority-key entity's state
+vocabulary. The rules run in this order, and the first one that fires names
+the stage and cause:
 
 | Condition | `stage` | `cause` |
 | --- | --- | --- |
 | issuer `revoked` | `issuer_status` | `issuer-revoked` |
+| issuer status `expired` | `issuer_status` | `record-expired` |
 | issuer `suspended` | `issuer_status` | `issuer-suspended` |
 | key `revoked` | `key_status` | `key-revoked` |
 | key `suspended` | `key_status` | `key-suspended` |
@@ -195,19 +200,34 @@ fires names the stage and cause:
 
 Two consequences follow:
 
-- **Rotation is not revocation.** A retired key still vouches for every
-  artifact whose `issued_at` falls inside its window, so codes sealed before a
-  rotation keep verifying. Only an artifact sealed after `not_after` fails, with
-  `key-window-mismatch`.
+- **Rotation is not revocation.** Retirement does not by itself reject an
+  artifact whose signed `issued_at` falls within the key's inclusive
+  `[not_before, not_after]` window. Other issuer, artifact-expiry, destination,
+  and decision checks still apply. A timestamp outside that window fails with
+  `key-window-mismatch`. The signer asserts `issued_at`; the check does not
+  establish when the signature was actually created. A holder of a compromised
+  retired key can sign later and backdate this field. This PoC has no trusted
+  timestamp or countersigned issuance record that prevents that attack.
 - **Revocation is terminal.** A revoked key never returns to `active`; the
-  demo issuer mints a fresh key reference instead. Everything the revoked key
-  signed blocks with `key-revoked`, whatever its window says.
+  demo issuer mints a fresh key reference instead. A resolved revoked key
+  blocks before signature and key-window checks. An earlier issuer-status
+  block can supply the reported cause; otherwise the cause is `key-revoked`.
 
 The demo issuer keeps one process-stable key. `POST /verifier/demo-materials`
-accepts `rotate_key: true` (mint a successor, retire the current key) and
-`key_state: "retired" | "revoked"` (set the current key's state), and echoes the
-result under `trust`. The store is in-memory for this cycle and resets with the
-API process.
+accepts `rotate_key: true` (mint a successor, retire the current key) and a
+`key_state` from `active`, `retired`, `revoked`, or `suspended`, and echoes the
+result under `trust`. These demo key materials and ephemeral trust records
+reset with the API process; the demo mutation is not a targeted persistent
+certificate-governance operation.
+
+Separately, `TrustProjectionManager` loads managed issuer/certificate records
+from PostgreSQL into the scanner's in-memory projection. Its `(epoch, version)`
+probe triggers an atomic snapshot reload when needed. A configured projection
+may serve its last successful snapshot only within the staleness budget;
+without one, or after that budget, verification requiring the projection fails
+closed. With no management connection configured, refresh is `inert` rather
+than evidence of a working durable deployment. A demo run or offline record
+check alone does not demonstrate restart recovery.
 
 ## Payload Revalidation Rules
 
@@ -325,9 +345,32 @@ The scanner surface adds a `residual_vector` alongside the stage: six families
 in the order `issuer_chain`, `destination_policy`, `redirect_flow`,
 `runtime_safety`, `freshness`, `artifact_integrity`, each entry `{tier, cause}`.
 A failing stage maps into that vector — `time_window` past `expires_at` becomes
-`freshness` tier `block`, cause `object-expired`; a claims version this build
-does not support becomes `issuer_chain` tier `invalid-managed-claim`, cause
-`invalid-trust-claim` plus reason code `unsupported_claims_version`;
+`freshness` tier `block`, cause `object-expired`. A parsed envelope rejected at
+`signed_schema` maps to `issuer_chain` tier `invalid-managed-claim`. A different
+path handles envelope-decoding failures: an unsupported claims version currently
+returns `unverified`, wire issuer tier `unknown`, cause `invalid-trust-claim`,
+and reason code `unsupported_claims_version`. The adapter feeds internal
+`no-issuer` to the decision core on that path. This is a known appraisal boundary,
+not evidence that a recognized invalid managed claim satisfies the draft's D3
+blocking rule. Unsupported versions, missing signature fields, duplicate JSON
+members and malformed carriers remain non-openable `unverified` results; their
+nested URLs are not appraised or opened. A recognized enrolled envelope with a
+bad signature is handled by the cryptographic blocking path instead.
+
+An ordinary HTTP(S) URL now passes through the existing deterministic demo
+runtime provider even without issuer evidence. A runtime block prevents opening;
+a clean result cannot promote it beyond `unverified`. Query/path markers are
+test controls, not a live reputation feed. Malformed URL authorities or ports
+return a non-openable response rather than an uncaught parser error.
+The demo provider's expired-clearance open gate is stricter than bounded Delta:
+it prevents opening while `model_decision` can remain `unverified` with a stale
+runtime tier. Product navigation restrictions and model output are separate.
+
+A recognized envelope with no local verification key also remains `unverified`,
+with cause `unknown-issuer` and diagnostic `signature-not-verified`. Its supported
+URL receives the same runtime appraisal, but the scanner does not fetch a key
+or assert signature validity. This path is not the draft's D2
+`signed-unaccepted-issuer` state, which requires a verified signature.
 `issuer_status` and `key_status` both become
 `issuer_chain` tier `revoked-issuer` with the cause from the lifecycle table
 (`key-revoked`, `issuer-suspended`, `key-window-mismatch`, …). The response
@@ -339,7 +382,7 @@ The emitted cause vocabulary is closed to these identifiers:
 - issuer chain: `invalid-signature`, `issuer-suspended`, `issuer-revoked`,
   `record-expired`, `record-not-yet-valid`, `key-revoked`, `key-suspended`,
   `key-window-mismatch`, `trust-state-unavailable`, `no-trust-claim`,
-  `invalid-trust-claim`
+  `invalid-trust-claim`, `unknown-issuer`
 - destination policy: `destination-not-authorized`, `normalization-failure`,
   `policy-invalid`
 - redirect flow: `nested-shortener`, `depth-exceeded`, `resolver-mismatch`,
@@ -354,8 +397,10 @@ Unsupported-envelope details remain implementation reason codes
 `unsupported_claims_version`) under the canonical causes
 `no-trust-claim` or `invalid-trust-claim`; they are not additional causes.
 
-`model_decision.primary_state` is the conformance field for the trust-residual
-decision procedure. It uses the lowercase kebab-case model tokens and is
+The decision-semantics output is `model_decision.primary_state`, the ordered
+`model_decision.annotations`, and `model_decision.attention_level`. Checking only
+the state does not establish exact agreement on this output.
+`model_decision.primary_state` uses the lowercase kebab-case model tokens and is
 authoritative over the top-level `decision_state`, which is a product/UX label.
 It exists only after successful capture and decode. An undecodable artifact is
 the separate capture outcome `unreadable` with re-capture guidance; it is never

@@ -57,84 +57,90 @@ export const makeDestinationPolicyPublicationService = (
   publisher: ArtifactPublicationServiceShape,
 ): DestinationPolicyPublicationServiceShape => ({
   publishDestinationPolicy: (input) =>
-    Effect.gen(function* () {
-      yield* validateDestinationPolicyProjection(input.destination_policy)
-      const gate = evaluateDestinationPolicyPublicationGate({
-        issuer: input.issuer,
-        destination_policy: input.destination_policy,
-        domain_proofs: input.domain_proofs,
-        observed_at: input.occurredAt,
-      })
-
-      if (!gate.publishable) {
-        return yield* Effect.fail(
-          policyPublicationError(
-            "Destination policy publication blocked by domain-control gate.",
-            gate,
-          ),
-        )
-      }
-
-      const publication = yield* publisher.publishArtifact({
-        artifact_type: "destination_policy",
-        artifact_id: input.artifact_id,
-        version: input.version,
-        root_program_id: input.destination_policy.namespace.root_program_id,
-        delegated_authority_id:
-          input.destination_policy.namespace.delegated_authority_id,
-        issuer_id: input.destination_policy.namespace.issuer_id,
-        destination_policy_id: input.destination_policy.destination_policy_id,
-        body: destinationPolicyArtifactBody(input.destination_policy),
-        occurredAt: input.occurredAt,
-        eventType: "destination.policy.published",
-        reason:
-          input.reason ??
-          "destination policy publication after domain-control gate",
-      })
-
-      return {
-        gate,
-        publication,
-      }
-    }),
+    publishDestinationPolicy(publisher, input),
 })
+
+const publishDestinationPolicy = (
+  publisher: ArtifactPublicationServiceShape,
+  input: DestinationPolicyPublicationInput,
+  signedBody?: Record<string, unknown>,
+): Effect.Effect<DestinationPolicyPublicationResult, NetworkError> =>
+  Effect.gen(function* () {
+    yield* validateDestinationPolicyProjection(input.destination_policy)
+    const gate = evaluateDestinationPolicyPublicationGate({
+      issuer: input.issuer,
+      destination_policy: input.destination_policy,
+      domain_proofs: input.domain_proofs,
+      observed_at: input.occurredAt,
+    })
+
+    if (!gate.publishable) {
+      return yield* Effect.fail(
+        policyPublicationError(
+          "Destination policy publication blocked by domain-control gate.",
+          gate,
+        ),
+      )
+    }
+
+    const publication = yield* publisher.publishArtifact({
+      artifact_type: "destination_policy",
+      artifact_id: input.artifact_id,
+      version: input.version,
+      root_program_id: input.destination_policy.namespace.root_program_id,
+      delegated_authority_id:
+        input.destination_policy.namespace.delegated_authority_id,
+      issuer_id: input.destination_policy.namespace.issuer_id,
+      destination_policy_id: input.destination_policy.destination_policy_id,
+      body: signedBody ?? destinationPolicyArtifactBody(input.destination_policy),
+      occurredAt: input.occurredAt,
+      eventType: "destination.policy.published",
+      reason:
+        input.reason ??
+        "destination policy publication after domain-control gate",
+    })
+
+    return { gate, publication }
+  })
 
 export const makeDestinationPolicyAwareArtifactPublicationService = (
   publisher: ArtifactPublicationServiceShape,
   contextResolver: DestinationPolicyPublicationContextResolverShape,
-): ArtifactPublicationServiceShape => {
-  const destinationPolicyPublisher =
-    makeDestinationPolicyPublicationService(publisher)
-
-  return {
-    publishArtifact: (input) =>
-      input.artifact_type !== "destination_policy"
-        ? publisher.publishArtifact(input)
-        : Effect.gen(function* () {
-            const destinationPolicy =
-              yield* destinationPolicyProjectionFromArtifactPublicationInput(
-                input,
-              )
-            const context =
-              yield* contextResolver.resolveDestinationPolicyContext(
-                input,
-                destinationPolicy,
-              )
-            const result =
-              yield* destinationPolicyPublisher.publishDestinationPolicy({
-                issuer: context.issuer,
-                destination_policy: destinationPolicy,
-                domain_proofs: context.domain_proofs,
-                artifact_id: input.artifact_id,
-                version: input.version,
-                occurredAt: input.occurredAt,
-                ...(input.reason ? { reason: input.reason } : {}),
-              })
-
-            return result.publication
-          }),
-  }
-}
+): ArtifactPublicationServiceShape => ({
+  publishArtifact: (input) =>
+    input.artifact_type !== "destination_policy"
+      ? publisher.publishArtifact(input)
+      : Effect.gen(function* () {
+          const destinationPolicy =
+            yield* destinationPolicyProjectionFromArtifactPublicationInput(input)
+          const context =
+            yield* contextResolver.resolveDestinationPolicyContext(
+              input,
+              destinationPolicy,
+            )
+          const body = input.body as Record<string, unknown>
+          // Rebuilding the signed policy from its projection would drop its
+          // signature and change the artifact hash.
+          const signedBody =
+            typeof body.signature === "string" && body.signature.length > 0
+              ? body
+              : undefined
+          const result = yield* publishDestinationPolicy(
+            publisher,
+            {
+              issuer: context.issuer,
+              destination_policy: destinationPolicy,
+              domain_proofs: context.domain_proofs,
+              artifact_id: input.artifact_id,
+              version: input.version,
+              occurredAt: input.occurredAt,
+              ...(input.reason ? { reason: input.reason } : {}),
+            },
+            signedBody,
+          )
+          return result.publication
+        }),
+})
 
 export const destinationPolicyArtifactBody = (
   policy: DestinationPolicyProjection,

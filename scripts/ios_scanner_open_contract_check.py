@@ -29,6 +29,7 @@ APP_DIR = Path("ios/VerifierLabApp/VerifierLabApp")
 CONTENT_VIEW_PATH = APP_DIR / "ContentView.swift"
 MODELS_PATH = APP_DIR / "Models.swift"
 VIEW_MODEL_PATH = APP_DIR / "VerifierLabViewModel.swift"
+API_PATH = APP_DIR / "VerifierAPI.swift"
 
 
 def fail(message: str) -> NoReturn:
@@ -110,36 +111,83 @@ def check_single_exit_from_app() -> None:
 
 def check_sheet_is_the_only_route() -> None:
     """The review sheet is the only thing that can reach that one call, and the
-    sheet only presents for a result the chokepoint has already cleared."""
+    final confirmation must still belong to an open review."""
     source = read(CONTENT_VIEW_PATH)
+    view_model = read(VIEW_MODEL_PATH)
 
-    # One non-nil write to the sheet binding. The other two assignments clear it.
-    require_count(source, "pendingOpenResult = result", 1, str(CONTENT_VIEW_PATH))
-
-    prepare = extract_func(source, "prepareOpenDestination", str(CONTENT_VIEW_PATH))
-    require_contains(prepare, "openableURL(for: result) != nil", "prepareOpenDestination")
-    require_contains(prepare, "pendingOpenResult = result", "prepareOpenDestination")
-
-    # The sheet body resolves its URL through the same chokepoint, so a result
-    # that slipped past presentation still cannot produce a live link.
+    prepare = extract_func(view_model, "prepareOpenDestination", str(VIEW_MODEL_PATH))
+    require_count(view_model, "pendingOpenReview = OpenDestinationReview(", 1, str(VIEW_MODEL_PATH))
+    require_ordered(
+        prepare,
+        "prepareOpenDestination",
+        "guard openableURL(for: result) != nil else { return }",
+        "pendingOpenReview = OpenDestinationReview(result: result)",
+    )
+    require_ordered(
+        extract_func(view_model, "confirmOpenDestination", str(VIEW_MODEL_PATH)),
+        "confirmOpenDestination",
+        "guard let review = pendingOpenReview, review.id == reviewID else { return nil }",
+        "pendingOpenReview = nil",
+        "return openableURL(for: review.result)",
+    )
     require_contains(
+        extract_func(view_model, "replaceProviderProfile", str(VIEW_MODEL_PATH)),
+        "pendingOpenReview = nil",
+        "provider change dismisses scanner review",
+    )
+    require_ordered(
         source,
-        "if let destinationURL = openableURL(for: result)",
         "scanner review sheet",
+        "get: { viewModel.pendingOpenReview }",
+        "if let destinationURL = viewModel.openableURL(for: review.result)",
+        "onOpen: {",
+        "if let approvedURL = viewModel.confirmOpenDestination(review.id)",
+        "openURL(approvedURL)",
     )
 
 
 def check_chokepoint_refuses_first() -> None:
     """openableURL answers "may we?" before "with what?", in that order."""
-    source = read(CONTENT_VIEW_PATH)
-    body = extract_func(source, "openableURL", str(CONTENT_VIEW_PATH))
-
+    body = extract_func(read(VIEW_MODEL_PATH), "openableURL", str(VIEW_MODEL_PATH))
     require_ordered(
         body,
+        "openableURL(for:)",
+        'guard activeVerifierProfileState != "revoked" else { return nil }',
+        "recentResults.first { $0.id == candidate.id }",
+        "currentResult == candidate",
+        "matchesProfileState: activeVerifierProfileState",
+        "return currentResult.openableURL",
+    )
+
+    require_ordered(
+        read(MODELS_PATH),
         "openableURL",
-        "guard !result.verifierRefusedOpen else",
+        "var openableURL: URL?",
+        "guard !verifierRefusedOpen",
         "return nil",
+        "[resolved?.finalURL, resolved?.resolverURL, resolved?.url, finalURL, resolverURL, destination]",
         'scheme == "http" || scheme == "https"',
+        "let host = url.host, !host.isEmpty",
+    )
+
+
+def check_hold_obeys_navigation_contract() -> None:
+    require_ordered(
+        read(MODELS_PATH),
+        "requiredHoldMilliseconds",
+        "var requiredHoldMilliseconds: Int?",
+        "navigationContract?.holdToOpen.required == true",
+        "navigationContract?.holdToOpen.durationMilliseconds ?? 0",
+    )
+    require_ordered(
+        read(CONTENT_VIEW_PATH),
+        "scanner review hold",
+        "if let holdMilliseconds = result.requiredHoldMilliseconds",
+        "HoldToOpenButton(",
+        "duration: Double(holdMilliseconds) / 1000.0",
+        "onComplete: onOpen",
+        "} else {",
+        "Button(openTitle)",
     )
 
 
@@ -154,10 +202,12 @@ def check_model_carries_the_answer() -> None:
 
     # Private, so no caller can write `openAllowed != false` and turn "no
     # answer" into "allowed".
-    require_contains(
+    require_ordered(
         models,
-        "var verifierRefusedOpen: Bool { openAllowed == false }",
-        str(MODELS_PATH),
+        "verifierRefusedOpen",
+        "var verifierRefusedOpen: Bool {",
+        "openAllowed == false || tone == .blocked",
+        'navigationContract?.decisionColor == "red" || scannerUX?.riskLevel == "red"',
     )
 
     view_model = read(VIEW_MODEL_PATH)
@@ -165,6 +215,24 @@ def check_model_carries_the_answer() -> None:
     # The server's answer actually reaches the model.
     result_from = extract_func(view_model, "result", str(VIEW_MODEL_PATH))
     require_contains(result_from, "openAllowed: decision.openAllowed", "result(from:)")
+    require_contains(result_from, "navigationContract: decision.contract", "result(from:)")
+    scan = extract_func(view_model, "handleScannedPayload", str(VIEW_MODEL_PATH))
+    require_ordered(
+        scan,
+        "failed scanner check",
+        "let permitsFallback = VerifierAPI.permitsUnverifiedFallback(after: error)",
+        "let unverifiedOpenURL = permitsFallback ? fallbackURL : nil",
+        "scannerUX: ScannerDecisionUX.unavailableFallback(for: unverifiedOpenURL)",
+        "openAllowed: permitsFallback ? nil : false",
+    )
+
+    require_ordered(
+        extract_func(read(API_PATH), "decideScannedQR", str(API_PATH)),
+        "preserve a response failure across endpoint retries",
+        "!Self.permitsUnverifiedFallback(after: error)",
+        "fallbackBlockingError = error",
+        "throw fallbackBlockingError ?? lastError ?? ScannerAppError.noAvailableVerifier",
+    )
 
     # A revoked provider profile is refused locally, before the verifier is ever
     # called. Stale stays nil: its tone is .caution and its own copy says a
@@ -217,19 +285,130 @@ def check_copy_survives_a_refusal() -> None:
     require_ordered(
         source,
         "history row swipe actions",
-        "if openableURL(for: item) != nil {",
+        "if viewModel.openableURL(for: item) != nil {",
         "if item.destination != nil {",
         "UIPasteboard.general.string = item.destination",
     )
+
+
+def check_scanner_import_lifecycle() -> None:
+    source = read(CONTENT_VIEW_PATH)
+    require_ordered(
+        source,
+        "camera and photo entry",
+        "onPayload: submitScannerPayload",
+        "scannerCameraError = reason",
+        ".task(id: scannerPhotoItem)",
+        "await importScannedImage(scannerPhotoItem)",
+    )
+    require_ordered(
+        extract_func(source, "importScannedImage", str(CONTENT_VIEW_PATH)),
+        "photo import",
+        "await item.loadTransferable(type: Data.self)",
+        "guard !Task.isCancelled, showingScanner, scannerPhotoItem == item else { return }",
+        "scannerPhotoItem = nil",
+        "QRImageDecoder.payloads(in: data)",
+        "submitScannerPayload(payloads[0])",
+    )
+    require_ordered(
+        extract_func(source, "submitScannerPayload", str(CONTENT_VIEW_PATH)),
+        "accepted scan handoff",
+        "guard showingScanner else { return }",
+        "showingScanner = false",
+        "await viewModel.handleScannedPayload(payload)",
+    )
+
+
+def check_provider_response_ownership() -> None:
+    source = read(VIEW_MODEL_PATH)
+    still_current = "guard revision == providerRevision else { return }"
+    for method, request, success, failure in (
+        ("handleScannedPayload", "api.decideScannedQR", "publish(scanResult)", "let fallbackURL"),
+        ("checkProviderConnection", "api.checkVerifierStatus", "applyRuntimeProviderProfileState", "unreachableProviderStatus"),
+        ("refreshProviderProfile", "api.fetchProviderProfileDocument", "replaceProviderProfile", "Profile refresh failed"),
+    ):
+        require_ordered(
+            extract_func(source, method, str(VIEW_MODEL_PATH)),
+            method,
+            "let revision = providerRevision",
+            request,
+            still_current,
+            success,
+            "} catch {",
+            still_current,
+            failure,
+        )
+
+
+def check_unobserved_redirect_copy() -> None:
+    source = read(VIEW_MODEL_PATH)
+    for name, unobserved, mismatch in (
+        ("title", "Redirect destination unverified", "Final destination changed"),
+        (
+            "message",
+            "The verifier could not observe where the redirect led.",
+            "The resolver led to a final destination that the issuer did not approve.",
+        ),
+    ):
+        require_ordered(
+            extract_func(source, name, str(VIEW_MODEL_PATH)),
+            f"unobserved redirect {name}",
+            'case "redirect_policy":',
+            'if decision.destination.binding == "redirect_unobserved"',
+            unobserved,
+            mismatch,
+        )
+
+
+def check_red_guidance_matches_refusal() -> None:
+    source = read(CONTENT_VIEW_PATH)
+    require_ordered(
+        source,
+        "red scanner guidance",
+        'Section("Signal colors") {',
+        "signalColorRows",
+        "private var colorMeaningCard:",
+        "signalColorRows",
+        "private var signalColorRows:",
+        'colorMeaning(color: AppTheme.red, title: "Red", body: "Opening is blocked.',
+    )
+    require_ordered(
+        source,
+        "Scan screen guidance",
+        "private var idleScanState:",
+        "Green lets you open. Orange asks you to review. Red blocks opening.",
+        "private var scanHero:",
+        "See what the verifier checked and whether the destination can open.",
+    )
+    require_ordered(
+        source,
+        "Learn opening guidance",
+        'title: "When you can open a destination",',
+        "Red results block opening.",
+    )
+    require_contains(source, '"Red, opening blocked"', "red accessibility announcement")
+    for stale in (
+        "Opening is still your choice",
+        "still choose what to open",
+        "final choice",
+        "Review and open anyway",
+        "Hold to open anyway",
+    ):
+        require_count(source, stale, 0, "red guidance")
 
 
 def main() -> None:
     check_single_exit_from_app()
     check_sheet_is_the_only_route()
     check_chokepoint_refuses_first()
+    check_hold_obeys_navigation_contract()
     check_model_carries_the_answer()
     check_no_affordance_uses_the_wrong_predicate()
     check_copy_survives_a_refusal()
+    check_scanner_import_lifecycle()
+    check_provider_response_ownership()
+    check_unobserved_redirect_copy()
+    check_red_guidance_matches_refusal()
     print("iOS scanner open contract passed")
 
 

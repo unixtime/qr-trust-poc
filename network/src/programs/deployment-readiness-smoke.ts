@@ -31,12 +31,13 @@ const program = Effect.gen(function* () {
     scannerDecisionPersistenceEnabled: true,
   })
 
-  const productionDrillReport = makeDeploymentReadinessReport({
+  const productionConfig = {
     mode: "production",
     postgresDatabaseUrl: "postgres://qrtrust.example/reference",
     migrationLedgerEnabled: true,
     restoreAutomationDocumented: true,
     packagedDeploymentOwnershipDocumented: true,
+    packagedDeploymentApprovalEvidence: readExample("packaged-deployment-approval-evidence-production-drill.json"),
     natsUrl: "nats://qrtrust.example:4222",
     managedKeyMaterialProvider: "managed://qrtrust/key-material",
     managedSigningCustodyProvider: "managed://qrtrust/signing-custody",
@@ -46,7 +47,36 @@ const program = Effect.gen(function* () {
     workerOperationsEvidenceReady: true,
     operatorRunbooksDocumented: true,
     evidenceRefs: productionEvidenceRefs(),
+  } as const
+  const productionDrillReport = makeDeploymentReadinessReport({
+    ...productionConfig,
+    restoreAutomationEvidence: readExample("restore-automation-evidence-production-drill.json"),
   })
+  for (const packet of [undefined, null, readExample("restore-automation-evidence-reference.json")]) {
+    const report = makeDeploymentReadinessReport({
+      ...productionConfig,
+      ...(packet === undefined ? {} : { restoreAutomationEvidence: packet }),
+    })
+    yield* assertSmoke(
+      report.status === "blocked_for_production"
+        && report.blocking_checks.join(",") === "restore_automation"
+        && report.checks.find((check) => check.id === "restore_automation")?.evidence_packet_sha256 === undefined,
+      "production restore readiness must block without a valid production-candidate packet",
+    )
+  }
+  for (const packet of [undefined, null, {}, readExample("packaged-deployment-approval-evidence-reference.json")]) {
+    const report = makeDeploymentReadinessReport({
+      ...productionConfig,
+      restoreAutomationEvidence: readExample("restore-automation-evidence-production-drill.json"),
+      packagedDeploymentApprovalEvidence: packet,
+    })
+    yield* assertSmoke(
+      report.status === "blocked_for_production"
+        && report.blocking_checks.join(",") === "packaged_deployment_ownership"
+        && report.checks.find((check) => check.id === "packaged_deployment_ownership")?.evidence_packet_sha256 === undefined,
+      "production ownership must block without a valid production-candidate approval packet",
+    )
+  }
 
   yield* assertSmoke(
     referenceReport.status === "ready_for_reference_drill",
@@ -184,6 +214,11 @@ const assertSmoke = (condition: boolean, message: string): Effect.Effect<void> =
       throw new Error(`Deployment readiness smoke failed: ${message}`)
     }
   })
+
+const readExample = (filename: string): unknown =>
+  JSON.parse(readFileSync(new URL(
+    `../../../docs/public/network-contracts/examples/${filename}`, import.meta.url,
+  ), "utf8"))
 
 const assertReportMatchesExample = (
   report: ReturnType<typeof makeDeploymentReadinessReport>,

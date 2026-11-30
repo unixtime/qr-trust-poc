@@ -187,6 +187,10 @@ const makeDecisionFromResolution = (
     .inspect({
       destinationUrl,
       observedAt: input.observedAt,
+      governance: {
+        ...resolution.issuer.namespace,
+        destination_policy_id: resolution.policy.destination_policy_id,
+      },
       ...(resolution.resolver_url ? { resolverUrl: resolution.resolver_url } : {}),
       ...(resolution.final_url ? { finalUrl: resolution.final_url } : {}),
       ...(resolution.observed_redirect_hops !== undefined

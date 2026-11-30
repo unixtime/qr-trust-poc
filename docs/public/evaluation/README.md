@@ -31,7 +31,75 @@ source hashes by supplying both raw run paths to
 
 ## Scope
 
-This artifact supports a narrow conformance claim: the residual decision table exactly classifies the controlled corpus, and weaker decode-only, HTTPS-only, signature-only, and reputation-only baselines either assert positive trust where the expected outcome does not (unsafe positives) or demand strictly less user attention than required (attention undercuts) on cases where a residual requires downgrade, warning, or block. The corpus is an author-constructed fixture suite, so these are conformance measurements against specified expected outcomes, not field-effectiveness results.
+This artifact measures agreement on an author-constructed controlled corpus.
+The corpus comparator checks capture outcome or primary state and annotations
+without regard to annotation order. The separately encoded internal formal-table
+comparator checks primary state and annotation-set equality with a duplicate
+guard. Neither comparator establishes exact agreement on the draft's full output
+of primary state, ordered annotations, and attention. Attention properties are
+checked elsewhere; they must not be attributed to these comparators alone.
+
+The 37 corpus cases and historical 2,212,160 modeled sweep comparisons are internal
+checks, not results from independent implementers. That historical grid omits
+the declared `unavailable` destination/redirect tiers; the additive check below
+covers them without rewriting the frozen v1 result files. The runtime differential
+suite classifies 15 corpus cases as in scope, none as deliberately divergent,
+and 22 as out of scope for that suite. C15a now exercises an unsigned URL's
+deterministic runtime block. C2 is excluded: an unknown local key cannot prove
+the valid-but-unaccepted signature required by D2. Its in-scope assertions compare expected
+product state and attention, not the full model output on identical acquired
+residuals. Excluded cases are not runtime passes.
+
+The decode-only, HTTPS-only, signature-only, and reputation-only functions are
+simplified author-defined baselines. Their unsafe-positive and attention-undercut
+counts describe those functions on the supplied fixtures, not measured browser,
+mobile-platform, or Safe Browsing behavior. They do not by themselves establish
+novelty or the benefit over a complete issuer-authorization implementation.
+
+### Additive exact-output check
+
+The separate checker below validates primary state, annotation order and the
+supplied attention value. It does not change either historical comparator or
+rewrite the frozen corpus and result files:
+
+```sh
+./backend/.venv/bin/python scripts/trust_residuals_exact_output.py
+# From backend/, using that environment:
+./.venv/bin/python -m pytest -q tests/test_trust_residuals_exact_output.py
+```
+
+The expected state and annotation membership reuse the separately encoded
+formal table. Annotation order and attention are derived from the posted
+`draft-elmasri-qr-trust-residuals-00`, sections 7.1, 7.2 and 8.2. Expected
+outputs do not call the production decision or attention helpers. Reusing the
+formal table means this is a stronger comparison, not another independent
+implementation or a new proof of the table's interpretation.
+
+| Expected field or rule | Derivation / test |
+| --- | --- |
+| Primary state and annotation membership | Existing formal table; literal examples cover adverse precedence, profile differences and mandatory evidence |
+| Accumulated annotation order | Section 7.2 step 6: freshness, unavailable runtime evidence, artifact warning, redirect warning, testing-profile marker |
+| Invalid-claim testing exception | Section 7.1 D3: invalid-claim warning then profile warning; terminal before subsequent block rules |
+| Other terminal warnings | D11 preserves artifact warning; D13/D14/D15 use incomplete-verification warning without later accumulation |
+| Attention | Section 8.2's state/annotation mapping, compared to the actual supplied value rather than reconstructed by the comparator |
+| D0 | Separate `unreadable` capture outcome and re-capture action; never a decision primary state |
+| Negative controls | Changed order, wrong attention, duplicates, unknown values, missing fields and mixed capture/decision outputs fail comparison |
+
+The additive v2 grid contains all 11,520 vectors over the posted Table 1 tier
+vocabulary under five profiles and all 64 mandatory-family subsets:
+3,686,400 decision comparisons. D0 adds 320 repeated
+invocations across those policy contexts, not 320 distinct physical capture
+experiments. The checker reports counts, mismatches and zero independent
+implementations; it exits nonzero on a mismatch. It does not read raw network
+evidence or validate the scanner's appraisal of a URL or managed envelope.
+
+The literal-output tests also exercise the actual production serializer with
+temporary annotation-order and attention faults. Those faults must be detected
+while the expected output stays unchanged. The modeled grid does not exhaust
+arbitrary future tier vocabularies. `decide_validated` rejects undeclared tier,
+profile, family and mandatory-list inputs before Delta; the internal decision
+core retains defensive treatment of unexpected tiers separately. The research
+harness additionally validates rich record shapes, causes and evidence references.
 
 It does not prove user comprehension, real-world scanner adoption, runtime-feed accuracy, artifact-forensics precision, or production governance legitimacy. Those require separate deployment and user-study evidence.
 

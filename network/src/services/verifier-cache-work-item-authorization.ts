@@ -8,7 +8,10 @@ import {
   type SignatureVerifierShape,
   type SignedTrustArtifactSummary,
 } from "./signature-verification.js"
-import type { VerifierCacheReadModelWorkItem } from "./verifier-cache-read-model-worker.js"
+import type {
+  VerifierCacheReadModelArtifacts,
+  VerifierCacheReadModelWorkItem,
+} from "./verifier-cache-read-model-worker.js"
 
 export interface VerifierCacheWorkItemAuthorizationReport {
   readonly authorized: true
@@ -19,6 +22,7 @@ export interface VerifierCacheWorkItemAuthorizationReport {
   readonly delegated_authority_id: string
   readonly issuer_id: string
   readonly signature_reason: SignatureVerificationReason
+  readonly verified_artifacts: VerifierCacheReadModelArtifacts
 }
 
 export interface VerifierCacheReadModelWorkItemAuthorizerShape {
@@ -167,6 +171,13 @@ export const makeVerifierCacheReadModelWorkItemAuthorizer = (
         delegated_authority_id: delegatedAuthorityId,
         issuer_id: target.issuer_id,
         signature_reason: signatureResult.reason,
+        verified_artifacts: {
+          root_manifest: rootManifestArtifact,
+          delegated_authority_manifest: delegatedAuthorityArtifact,
+          issuer_record: issuerRecordArtifact,
+          destination_policy: destinationPolicyArtifact,
+          status_event: statusEventArtifact,
+        },
       }
     }),
 })

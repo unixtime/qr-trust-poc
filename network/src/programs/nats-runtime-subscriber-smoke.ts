@@ -144,6 +144,10 @@ const program = Effect.gen(function* () {
       command.values[5] === 35,
     "runtime subscriber did not preserve provider, verdict, and risk score",
   )
+  assertSmoke(
+    command?.values.at(-1) === artifactHash,
+    "runtime subscriber did not preserve the verified source artifact hash",
+  )
 
   const timeoutJetStreamMessage = yield* jetStreamMessageFromEvent(timeoutEvent)
   const timeoutSink = makeRecordingPostgresStatementSink()

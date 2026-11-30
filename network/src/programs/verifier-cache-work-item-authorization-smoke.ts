@@ -42,7 +42,10 @@ const program = Effect.gen(function* () {
   const persistenceSink = makeRecordingPostgresStatementSink()
   const persistence = makePostgresPersistenceService(persistenceSink)
   const readModelWorker = makeVerifierCacheReadModelWorker(
-    artifactStore,
+    {
+      ...artifactStore,
+      get: () => Effect.die("Materializer reloaded an authorized artifact."),
+    },
     persistence,
     eventBus,
   )
@@ -137,6 +140,14 @@ const program = Effect.gen(function* () {
     persistenceCommands.map((command) => command.name).join(",") ===
       ["verifier_cache_entries.upsert", "scanner_decisions.insert"].join(","),
     "unauthorized status events reached the persistence layer",
+  )
+  const projection = persistenceCommands[0]?.values[6]
+  const authorityContext =
+    typeof projection === "string" ? JSON.parse(projection).authority_context : undefined
+  yield* assertSmoke(
+    authorityContext?.root_manifest_authorizes_authority === true &&
+      authorityContext?.delegated_authority_authorizes_issuer === true,
+    "authorized cache write omitted the active endorsements",
   )
   yield* assertSmoke(
     queueCommands.map((command) => command.name).join(",") ===

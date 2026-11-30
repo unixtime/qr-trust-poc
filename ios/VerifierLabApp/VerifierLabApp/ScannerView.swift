@@ -119,9 +119,9 @@ final class ScannerViewController: UIViewController, AVCaptureMetadataOutputObje
                 }
             }
         case .denied, .restricted:
-            onFailure?("Camera access is unavailable. Enable camera permission for this app.")
+            reportFailure("Camera access is unavailable. Enable camera permission for this app.")
         @unknown default:
-            onFailure?("Camera access failed with an unknown authorization state.")
+            reportFailure("Camera access failed with an unknown authorization state.")
         }
     }
 

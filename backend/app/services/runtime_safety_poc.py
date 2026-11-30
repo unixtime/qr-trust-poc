@@ -20,64 +20,63 @@ def evaluate_runtime_safety(destination: str) -> RuntimeSafetyVerdict:
     """
     Deterministic PoC runtime provider.
 
-    The verifier only calls this after issuer legitimacy and destination binding
-    pass. Demo query/path markers make the paper's runtime-safety layer visible
-    without relying on a third-party reputation feed.
+    Demo query/path markers exercise runtime-safety decisions without a live
+    reputation feed. The scanner also appraises unsigned/unknown-key URLs, but
+    must never treat this provider's clean result as issuer authentication.
     """
     parsed = urlparse(destination.strip())
     query = parse_qs(parsed.query)
-    marker = _first_marker(query)
+    markers = {
+        value.strip().lower()
+        for key in ("runtime", "risk", "safety")
+        for value in query.get(key, ())
+    }
     path = parsed.path.lower().rstrip("/")
 
-    if marker in {"risky", "warning", "suspicious"} or path.endswith("/risky"):
-        return RuntimeSafetyVerdict(
-            state="risky",
-            reason=(
-                "Runtime safety provider reports elevated destination risk after issuer "
-                "and destination binding checks passed."
-            ),
-            decision_state="verified_issuer_destination_risky",
-            open_allowed=True,
-        )
-
-    if marker in {"blocked", "malware", "phishing"} or path.endswith("/blocked"):
+    # A block or expired clearance takes precedence over advisory markers.
+    if markers & {"blocked", "malware", "phishing"} or path.endswith("/blocked"):
         return RuntimeSafetyVerdict(
             state="blocked",
             reason=(
-                "Runtime safety provider reports a high-confidence block condition after "
-                "issuer and destination binding checks passed."
+                "The demo runtime provider reports a block condition."
             ),
             decision_state="blocked",
             open_allowed=False,
         )
 
-    if marker == "expired":
+    if "expired" in markers:
         return RuntimeSafetyVerdict(
             state="expired",
             reason=(
-                "Runtime safety verdict has expired after issuer and destination binding "
-                "checks passed. Expired clearance is not live clearance."
+                "The demo runtime verdict has expired. Expired clearance is not live clearance."
             ),
             decision_state="blocked",
             open_allowed=False,
         )
 
-    if marker in {"unavailable", "unknown"}:
+    if markers & {"risky", "warning", "suspicious"} or path.endswith("/risky"):
+        return RuntimeSafetyVerdict(
+            state="risky",
+            reason="The demo runtime provider reports elevated destination risk.",
+            decision_state="verified_issuer_destination_risky",
+            open_allowed=True,
+        )
+
+    if markers & {"unavailable", "unknown"}:
         return RuntimeSafetyVerdict(
             state="unavailable",
             reason=(
-                "Runtime safety provider was unavailable after issuer and destination "
-                "binding checks passed."
+                "The demo runtime provider is unavailable."
             ),
             decision_state="verified_issuer_destination_risky",
             open_allowed=True,
         )
 
-    if marker == "stale":
+    if "stale" in markers:
         return RuntimeSafetyVerdict(
             state="stale",
             reason=(
-                "Runtime safety data is stale after issuer and destination binding checks passed."
+                "The demo runtime data is stale."
             ),
             decision_state="verified_issuer_destination_risky",
             open_allowed=True,
@@ -85,15 +84,7 @@ def evaluate_runtime_safety(destination: str) -> RuntimeSafetyVerdict:
 
     return RuntimeSafetyVerdict(
         state="clean",
-        reason="Runtime safety provider found no current block or warning condition.",
+        reason="The demo runtime provider found no block or warning marker; this is not issuer authentication.",
         decision_state="verified_issuer",
         open_allowed=True,
     )
-
-
-def _first_marker(query: dict[str, list[str]]) -> str:
-    for key in ("runtime", "risk", "safety"):
-        values = query.get(key)
-        if values and values[0]:
-            return values[0].strip().lower()
-    return ""

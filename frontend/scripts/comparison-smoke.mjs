@@ -7,6 +7,8 @@
 //   2. the reported layer is the first differing row and is symmetric;
 //   3. identical pairs report `layer: null` and no differing rows;
 //   4. every key the comparison can emit exists in the English catalogue.
+//   5. both revocation fixtures name the signing-key cause in English and Spanish.
+import { readFileSync } from "node:fs"
 import {
   compareScenarios,
   comparisonLayerLabelKeys,
@@ -16,6 +18,7 @@ import {
 } from "../src/routes/lab/comparison.ts"
 import { scenarioMeta } from "../src/routes/lab/content.ts"
 import { en } from "../src/i18n/catalog/en.ts"
+import { es } from "../src/i18n/catalog/es.ts"
 
 const failures = []
 function check(condition, message) {
@@ -74,6 +77,26 @@ for (const layer of comparisonLayers) {
   for (const messageKey of Object.values(comparisonValueKeys[layer])) {
     check(typeof en[messageKey] === "string" && en[messageKey].length > 0, `missing en value key ${messageKey}`)
   }
+}
+
+// `certificate_revoked` is a legacy fixture input. On the demo/scanner
+// surface it revokes a signing key, unlike the direct verifier's issuer flag.
+// Preserve the distinct scenario tokens while describing their shared cause.
+const spanishOverrides = JSON.parse(readFileSync(
+  new URL("../src/i18n/catalog/es.overrides.json", import.meta.url), "utf8",
+))
+for (const [scenario, token] of [["revoked", "revoked"], ["key-revoked", "keyRevoked"]]) {
+  const summary = summariseScenario(scenarioMeta[scenario])
+  check(summary.issuer === token, `${scenario}: preserve the fixture's issuer token`)
+  const messageKey = comparisonValueKeys.issuer[summary.issuer]
+  for (const [locale, catalog, expected] of [
+    ["en", en, "Signing key revoked"],
+    ["es", es, "Clave de firma revocada"],
+  ]) {
+    check(catalog[messageKey] === expected, `${scenario}/${locale}: comparison must name signing-key revocation`)
+    check(catalog[messageKey] === catalog["lab.residual.cause.key-revoked"], `${scenario}/${locale}: comparison and scanner cause must agree`)
+  }
+  check(spanishOverrides[messageKey] === es[messageKey], `${scenario}/es: preserve the reviewed label during regeneration`)
 }
 
 if (failures.length > 0) {

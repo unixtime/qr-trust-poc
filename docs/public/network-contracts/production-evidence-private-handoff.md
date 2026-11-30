@@ -32,9 +32,13 @@ This writes:
 - `local/production-evidence-private-template.json`
 - `local/production-evidence-private-template.md`
 
+The default starter lists all required evidence slots with zero supplied refs.
+To inventory a private index you already have, run the same command with
+`QRTRUST_PRODUCTION_EVIDENCE_INDEX_JSON` pointing to that index.
+
 Fill a private operator evidence index outside the public repository. The
 index should satisfy the same `operator-evidence-index.schema.json` contract,
-use `claim_level: "production_candidate"`, and replace placeholders with
+use `claim_mode: "production_candidate"`, and replace placeholders with
 reviewed `ops://qrtrust/` refs owned by the production operator.
 
 Validate the private index:
@@ -52,6 +56,11 @@ This writes sanitized local summaries:
 Those summaries intentionally omit evidence ref URIs and evidence bodies. They
 are safe to use as a readiness signal for review routing, but the private
 evidence index and source proof remain operator-owned.
+
+The private check, gap report, and intake require an explicit index path.
+The reference handoff and production drill Make targets supply the committed
+fixture for their exercises. Use the operator-owned index for deployment
+inventory and review.
 
 ## Success Rule
 

@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 
 import { Effect } from "effect"
@@ -6,6 +5,7 @@ import type { Pool } from "pg"
 
 import { persistenceError, type NetworkError } from "../errors.js"
 import type { PostgresExecutorShape } from "../services/postgres-driver.js"
+import { loadPostgresMigrations } from "../services/postgres-migrations.js"
 import type { SqlCommand } from "../services/postgres-persistence.js"
 import {
   demoDelegatedAuthorityTrustKey,
@@ -27,7 +27,7 @@ export const resetAndApplyReferenceSchema = (
 ): Effect.Effect<void, NetworkError> =>
   Effect.gen(function* () {
     requireNonProductionReferenceSeedOptIn()
-    const schemaSql = readFileSync(referenceSchemaPath(), "utf8")
+    const migrations = loadPostgresMigrations()
 
     yield* runPoolCommand(
       pool,
@@ -39,7 +39,9 @@ export const resetAndApplyReferenceSchema = (
       "reference_schema.rewind_backend_alembic_to_base",
       rewindBackendAlembicToBaseSql,
     )
-    yield* runPoolCommand(pool, "reference_schema.apply", schemaSql)
+    for (const migration of migrations) {
+      yield* runPoolCommand(pool, `reference_schema.apply.${migration.migration_id}`, migration.sql)
+    }
   })
 
 export const referenceSchemaPath = (): string =>

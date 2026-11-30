@@ -10,6 +10,7 @@ whole loop.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
@@ -82,16 +83,22 @@ def _demo_qr_and_verify_request(
     )
     assert demo.status_code == 200
     payload = demo.json()
-    cert = payload["verify_request"]["certificate"]
+    verify_request = payload["verify_request"]
+    cert = verify_request["certificate"]
+    issued_at = datetime.fromisoformat(verify_request["envelope"]["claims"]["issued_at"])
     db["certs"] = [
         _cert_row(
             certificate_id=cert["certificate_ref"],
             algorithm_id=cert["algorithm_id"],
             public_key_material_pem=cert["public_key_pem"],
+            not_before=issued_at - timedelta(days=1),
+            not_after=issued_at + timedelta(days=30),
         )
     ]
-    db["issuers"] = [_issuer_row(display_name=cert["issuer_name"])]
-    return payload["qr_payload"], payload["verify_request"]
+    db["issuers"] = [
+        _issuer_row(display_name=cert["issuer_name"], created_at=issued_at - timedelta(days=10))
+    ]
+    return payload["qr_payload"], verify_request
 
 
 def _capture_cache_writes(monkeypatch) -> list[str]:
@@ -153,29 +160,41 @@ def test_revoked_key_invalidates_cached_verdict(client, monkeypatch):
     assert verify.json()["cause"] == "key-revoked"
 
 
+def test_expired_projected_key_is_blocked_after_governance_refresh(client, monkeypatch):
+    db = _shared_database()
+    _install_projection(monkeypatch, db)
+    qr_payload, _ = _demo_qr_and_verify_request(client, db)
+
+    assert _scan(client, qr_payload)["decision_state"] == "verified_issuer"
+    assert _scan(client, qr_payload)["verdict_source"] == "cached"
+
+    db["certs"][0]["not_after"] = datetime.now(tz=UTC) - timedelta(days=1)
+    db["governance"] = {"epoch": "epoch-a", "version": 2}
+
+    expired = _scan(client, qr_payload)
+    assert expired["verdict_source"] == "computed"
+    assert expired["decision_state"] == "blocked"
+    assert expired["verifier_stage"] == "key_status"
+
+
 def test_policy_digest_change_alone_forces_cache_miss(client, monkeypatch):
     db = _shared_database()
     _install_projection(monkeypatch, db)
     qr_payload, _ = _demo_qr_and_verify_request(client, db)
     written_keys = _capture_cache_writes(monkeypatch)
 
-    resolution = {
-        "value": PolicyResolution(
-            source="fixture", name="destination-policy.json", digest="a" * 64
-        )
-    }
-    monkeypatch.setattr(
-        verifier_module,
-        "load_destination_policy_resolution",
-        lambda: resolution["value"],
+    resolution = PolicyResolution(
+        source="fixture", name="destination-policy.json", digest="a" * 64
     )
+    snapshot = replace(
+        verifier_module.load_destination_policy_snapshot(), resolution=resolution
+    )
+    monkeypatch.setattr(verifier_module, "load_destination_policy_snapshot", lambda: snapshot)
 
     assert _scan(client, qr_payload)["verdict_source"] == "computed"
     assert _scan(client, qr_payload)["verdict_source"] == "cached"
 
-    resolution["value"] = PolicyResolution(
-        source="fixture", name="destination-policy.json", digest="b" * 64
-    )
+    snapshot = replace(snapshot, resolution=replace(resolution, digest="b" * 64))
 
     third = _scan(client, qr_payload)
     assert third["verdict_source"] == "computed"

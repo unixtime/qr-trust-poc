@@ -1,3 +1,14 @@
+import {
+  assertRestoreAutomationEvidencePacket,
+  restoreAutomationPacketSha256,
+  type RestoreAutomationEvidencePacket,
+} from "./restore-automation-evidence.js"
+import {
+  assertPackagedDeploymentApprovalEvidencePacket,
+  packagedDeploymentApprovalPacketSha256,
+  type PackagedDeploymentApprovalEvidencePacket,
+} from "./packaged-deployment-approval-evidence.js"
+
 export type DeploymentReadinessMode = "reference" | "production"
 
 export type DeploymentReadinessStatus =
@@ -41,7 +52,9 @@ export interface DeploymentReadinessConfig {
   readonly postgresDatabaseUrl?: string
   readonly migrationLedgerEnabled?: boolean
   readonly restoreAutomationDocumented?: boolean
+  readonly restoreAutomationEvidence?: unknown
   readonly packagedDeploymentOwnershipDocumented?: boolean
+  readonly packagedDeploymentApprovalEvidence?: unknown
   readonly natsUrl?: string
   readonly managedKeyMaterialProvider?: string
   readonly managedSigningCustodyProvider?: string
@@ -68,6 +81,7 @@ export interface DeploymentReadinessCheck {
   readonly title: string
   readonly status: DeploymentReadinessCheckStatus
   readonly evidence: string
+  readonly evidence_packet_sha256?: string
   readonly remediation?: string
   readonly evidence_refs?: ReadonlyArray<DeploymentReadinessEvidenceRef>
 }
@@ -86,6 +100,8 @@ export const makeDeploymentReadinessReport = (
   config: DeploymentReadinessConfig,
 ): DeploymentReadinessReport => {
   const production = config.mode === "production"
+  const restore = productionRestoreEvidence(config)
+  const packaged = productionPackagedDeploymentEvidence(config)
   const checks: ReadonlyArray<DeploymentReadinessCheck> = [
     productionRequiredCheck({
       production,
@@ -117,36 +133,41 @@ export const makeDeploymentReadinessReport = (
       remediation:
         "Apply and verify reference migrations through the migration ledger before workers write state.",
     }),
-    productionRequiredCheck({
-      production,
-      id: "restore_automation",
-      layer: "Operations",
-      title: "Backup and restore automation",
-      present: Boolean(config.restoreAutomationDocumented),
-      referenceEvidence:
-        "Reference mode documents restore as deployment-owned work.",
-      productionEvidence: config.restoreAutomationDocumented
-        ? "Restore automation is documented."
-        : "Restore automation is not documented.",
-      evidenceRefs: config.evidenceRefs?.restore_automation,
-      remediation:
-        "Add backup execution, restore drill, and rollback ownership before production deployment.",
-    }),
-    productionRequiredCheck({
-      production,
-      id: "packaged_deployment_ownership",
-      layer: "Operations",
-      title: "Packaged deployment ownership",
-      present: Boolean(config.packagedDeploymentOwnershipDocumented),
-      referenceEvidence:
-        "Reference mode can run from local compose and scripted smokes without a packaged release owner.",
-      productionEvidence: config.packagedDeploymentOwnershipDocumented
-        ? "Packaged deployment ownership is documented."
-        : "Packaged deployment ownership is not documented.",
-      evidenceRefs: config.evidenceRefs?.packaged_deployment_ownership,
-      remediation:
-        "Assign owners for deployable artifacts, image provenance, release approval, environment promotion, and rollback before production deployment.",
-    }),
+    {
+      ...productionRequiredCheck({
+        production,
+        id: "restore_automation",
+        layer: "Operations",
+        title: "Backup and restore automation",
+        present: Boolean(config.restoreAutomationDocumented) && (!production || restore.sha256 !== undefined),
+        referenceEvidence:
+          "Reference mode documents restore as deployment-owned work.",
+        productionEvidence: restore.message,
+        evidenceRefs: config.evidenceRefs?.restore_automation,
+        remediation: production
+          ? "Document restore automation and attach a validated production-candidate packet from the target deployment."
+          : "Add backup execution, restore drill, and rollback ownership before production deployment.",
+      }),
+      ...(production && restore.sha256 ? { evidence_packet_sha256: restore.sha256 } : {}),
+    },
+    {
+      ...productionRequiredCheck({
+        production,
+        id: "packaged_deployment_ownership",
+        layer: "Operations",
+        title: "Packaged deployment ownership",
+        present: Boolean(config.packagedDeploymentOwnershipDocumented)
+          && (!production || packaged.sha256 !== undefined),
+        referenceEvidence:
+          "Reference mode can run from local compose and scripted smokes without a packaged release owner.",
+        productionEvidence: packaged.message,
+        evidenceRefs: config.evidenceRefs?.packaged_deployment_ownership,
+        remediation: production
+          ? "Document deployment ownership and attach a validated production-candidate approval packet from the target deployment."
+          : "Assign owners for deployable artifacts, image provenance, release approval, environment promotion, and rollback before production deployment.",
+      }),
+      ...(packaged.sha256 ? { evidence_packet_sha256: packaged.sha256 } : {}),
+    },
     productionRequiredCheck({
       production,
       id: "nats_propagation",
@@ -284,6 +305,62 @@ export const makeDeploymentReadinessReport = (
     blocking_checks: blockingChecks,
     warning_checks: warningChecks,
     checks,
+  }
+}
+
+const productionRestoreEvidence = (config: DeploymentReadinessConfig): {
+  readonly message: string
+  readonly sha256?: string
+} => {
+  if (!config.restoreAutomationDocumented) {
+    return { message: "Restore automation is not documented." }
+  }
+  if (config.mode === "reference") {
+    return { message: "Restore automation is documented." }
+  }
+  if (config.restoreAutomationEvidence === undefined) {
+    return { message: "Restore automation is documented. A production-candidate restore packet is missing." }
+  }
+  const packet = config.restoreAutomationEvidence as RestoreAutomationEvidencePacket
+  try {
+    assertRestoreAutomationEvidencePacket(packet)
+  } catch {
+    return { message: "The restore evidence packet failed validation." }
+  }
+  if (packet.claim_mode !== "production_candidate") {
+    return { message: "The restore evidence packet covers a reference drill." }
+  }
+  return {
+    message: "Restore automation is documented and has a validated production-candidate packet.",
+    sha256: restoreAutomationPacketSha256(packet),
+  }
+}
+
+const productionPackagedDeploymentEvidence = (config: DeploymentReadinessConfig): {
+  readonly message: string
+  readonly sha256?: string
+} => {
+  if (!config.packagedDeploymentOwnershipDocumented) {
+    return { message: "Packaged deployment ownership is not documented." }
+  }
+  if (config.mode === "reference") {
+    return { message: "Packaged deployment ownership is documented." }
+  }
+  if (config.packagedDeploymentApprovalEvidence === undefined) {
+    return { message: "A production-candidate packaged deployment approval packet is missing." }
+  }
+  const packet = config.packagedDeploymentApprovalEvidence as PackagedDeploymentApprovalEvidencePacket
+  try {
+    assertPackagedDeploymentApprovalEvidencePacket(packet)
+  } catch {
+    return { message: "The packaged deployment approval packet failed validation." }
+  }
+  if (packet.claim_mode !== "production_candidate") {
+    return { message: "The packaged deployment approval packet covers a reference drill." }
+  }
+  return {
+    message: "Packaged deployment ownership is documented and has a validated production-candidate approval packet.",
+    sha256: packagedDeploymentApprovalPacketSha256(packet),
   }
 }
 

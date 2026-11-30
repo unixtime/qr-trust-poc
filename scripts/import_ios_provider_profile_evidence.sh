@@ -148,16 +148,6 @@ NODE
     tail -n 1
 }
 
-is_png_file() {
-  node - "$1" <<'NODE'
-const fs = require("node:fs")
-const artifact = process.argv[2]
-const bytes = fs.readFileSync(artifact)
-const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
-process.exit(signature.every((byte, index) => bytes[index] === byte) ? 0 : 1)
-NODE
-}
-
 validate_accessibility_trace() {
   node - "$1" "$2" "$3" "$4" "$5" "$6" <<'NODE'
 const fs = require("node:fs")
@@ -248,8 +238,8 @@ check_source_artifact() {
         return 1
       fi
 
-      if ! is_png_file "$artifact"; then
-        fail "${artifact} is not a PNG file"
+      if ! node "$REPO_ROOT/scripts/check_evidence_png.mjs" "$artifact"; then
+        fail "${artifact} has invalid or incomplete PNG structure"
         return 1
       fi
 

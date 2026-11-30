@@ -17,6 +17,10 @@ import {
   runNatsRuntimeSubscriber,
   type NetworkError,
 } from "../index.js"
+import {
+  loadRuntimeEvidenceDatabaseUrl,
+  readRuntimeEvidenceSecret,
+} from "../services/runtime-evidence-config.js"
 
 interface RuntimeWorkerConfig {
   readonly database_url: string
@@ -39,7 +43,11 @@ process.once("SIGINT", () => shutdown.abort())
 process.once("SIGTERM", () => shutdown.abort())
 
 const program = Effect.gen(function* () {
-  const config = loadRuntimeConfig(process.env)
+  const config = yield* Effect.tryPromise({
+    try: () => loadRuntimeConfig(process.env),
+    catch: (cause) =>
+      persistenceError("Failed to load runtime subscriber configuration.", cause),
+  })
 
   yield* Console.log(
     JSON.stringify(
@@ -211,15 +219,21 @@ const withPgPool = <A>(
       }).pipe(Effect.orDie),
   )
 
-const loadRuntimeConfig = (env: NodeJS.ProcessEnv): RuntimeWorkerConfig => {
+const loadRuntimeConfig = async (env: NodeJS.ProcessEnv): Promise<RuntimeWorkerConfig> => {
   const filterSubject = optionalEnv(env, "QRTRUST_RUNTIME_SUBSCRIBER_SUBJECT")
+  const password = env.QRTRUST_NETWORK_NATS_PASSWORD
+  const passwordFile = env.QRTRUST_NETWORK_NATS_PASSWORD_FILE?.trim()
+  if (password && passwordFile) {
+    throw new Error("Set only one of QRTRUST_NETWORK_NATS_PASSWORD or QRTRUST_NETWORK_NATS_PASSWORD_FILE.")
+  }
 
   return {
-    database_url: requiredEnv(env, "QRTRUST_NETWORK_DATABASE_URL"),
+    database_url: await loadRuntimeEvidenceDatabaseUrl(),
     nats_url: env.QRTRUST_NETWORK_NATS_URL ?? "nats://127.0.0.1:4222",
     nats_user: env.QRTRUST_NETWORK_NATS_USER ?? "qrtrust_runtime_subscriber",
-    nats_password:
-      env.QRTRUST_NETWORK_NATS_PASSWORD ?? "qrtrust_runtime_subscriber_dev",
+    nats_password: passwordFile
+      ? await readRuntimeEvidenceSecret(passwordFile, "the NATS password")
+      : password ?? "qrtrust_runtime_subscriber_dev",
     worker_id:
       env.QRTRUST_RUNTIME_SUBSCRIBER_WORKER_ID ??
       `qrtrust-runtime-subscriber-${process.pid}`,
@@ -249,15 +263,6 @@ const optionalEnv = (
 ): string | undefined => {
   const value = env[key]
   return value === undefined || value === "" ? undefined : value
-}
-
-const requiredEnv = (env: NodeJS.ProcessEnv, key: string): string => {
-  const value = env[key]
-  if (!value) {
-    throw new Error(`${key} is required for the runtime subscriber worker.`)
-  }
-
-  return value
 }
 
 const positiveIntegerEnv = (

@@ -54,6 +54,7 @@ ResidualTier = Literal[
     "block",
 ]
 ResidualCause = Literal[
+    "unknown-issuer",
     "invalid-signature",
     "issuer-suspended",
     "issuer-revoked",
@@ -64,6 +65,7 @@ ResidualCause = Literal[
     "key-window-mismatch",
     "trust-state-unavailable",
     "destination-not-authorized",
+    "policy-unavailable",
     "normalization-failure",
     "policy-invalid",
     "object-not-yet-valid",

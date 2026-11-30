@@ -3,6 +3,7 @@ import { dirname, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import {
+  assertScannerFleetEvidencePacket,
   type ScannerFleetEvidencePacket,
   type ScannerFleetEvidenceRow,
   type ScannerFleetRequiredFixtureId,
@@ -121,19 +122,36 @@ const CAPTURE_PLANS = {
   },
   red_resolver_final_target_mismatch: {
     fixtureId: "red_resolver_final_target_mismatch",
-    title: "Resolver final target mismatch is blocked",
+    title: "Unobserved resolver destination is blocked",
     operatorGoal:
-      "Prove short-link or resolver flows are evaluated as a destination chain, not as a single trusted-looking URL.",
+      "Verify that the scanner blocks opening when final destination evidence is unavailable.",
     labSetup: {
       scenario: "redirect-final-mismatch",
     },
     captureSteps: [
-      "Open the lab URL and generate the resolver mismatch QR.",
+      "Open the lab URL and select the legacy redirect-final-mismatch scenario.",
       "Scan the QR with the iPhone app.",
-      "Capture the red result screen, History tab entry, and decision path showing the final-target mismatch.",
+      "Record the red result and refusal to open. The verifier reports unknown with a resolution-unavailable residual.",
     ],
     cautions: [
-      "The visible resolver can be recognized while the final target is still outside approved policy.",
+      "Keep this capture private. The historical resolver mismatch fixture requires evidence of a final destination outside policy.",
+      "The URL's query parameters are fixture inputs. They do not establish an observed redirect target.",
+    ],
+  },
+  red_redirect_destination_unverified: {
+    fixtureId: "red_redirect_destination_unverified",
+    title: "Unverified redirect destination is blocked",
+    operatorGoal: "Verify that an unobserved final destination prevents opening.",
+    labSetup: {
+      scenario: "redirect-final-mismatch",
+    },
+    captureSteps: [
+      "Open the lab URL, generate the QR, and scan it with the iPhone.",
+      "Capture the blocked result and its matching History entry.",
+      "Record the unknown decision, refusal to open, no hold, and resolution-unavailable residual.",
+    ],
+    cautions: [
+      "The scenario name is historical. Query parameters are not an observed redirect target.",
     ],
   },
   orange_plain_url_unrecognized: {
@@ -269,6 +287,7 @@ interface CaptureDrillConfig {
 }
 
 function makeCaptureDrill(config: CaptureDrillConfig): CaptureDrill {
+  assertScannerFleetEvidencePacket(config.packet)
   const rowsByFixture = new Map(
     config.packet.evidence_rows.map((row) => [row.fixture_id, row]),
   )
@@ -317,8 +336,6 @@ function makeCaptureDrill(config: CaptureDrillConfig): CaptureDrill {
     } satisfies CaptureDrillFixture
   })
 
-  assertAllPlansUsed(fixtures)
-
   return {
     artifact_type: "scanner_fleet_capture_drill",
     schema_version: "2026-05-22",
@@ -343,17 +360,6 @@ function makeLabUrl(baseUrl: string, setup: LabSetup): string {
   url.searchParams.set("scenario", setup.scenario)
   url.searchParams.set("autogenerate", "1")
   return url.toString()
-}
-
-function assertAllPlansUsed(
-  fixtures: ReadonlyArray<CaptureDrillFixture>,
-): void {
-  const fixtureIds = new Set(fixtures.map((fixture) => fixture.fixture_id))
-  for (const fixtureId of Object.keys(CAPTURE_PLANS)) {
-    if (!fixtureIds.has(fixtureId as ScannerFleetRequiredFixtureId)) {
-      throw new Error(`Capture drill did not include fixture: ${fixtureId}`)
-    }
-  }
 }
 
 function renderMarkdown(drill: CaptureDrill): string {

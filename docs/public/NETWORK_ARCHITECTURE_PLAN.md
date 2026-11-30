@@ -1040,7 +1040,9 @@ Recommended decision:
   `local/production-evidence-gap-report.json` and
   `local/production-evidence-gap-report.md`; this compares the requirements
   contract with the production-candidate operator evidence index, but remains an
-  audit aid rather than proof of production readiness
+  audit aid rather than proof of production readiness. Set
+  `QRTRUST_PRODUCTION_EVIDENCE_INDEX_JSON` to the private index for this command
+  and for intake
 - use `make network-production-evidence-collection-template` to write
   `local/production-evidence-collection-template.json` and
   `local/production-evidence-collection-template.md`; this is the

@@ -24,6 +24,7 @@ import {
   makeScannerDecisionPersistenceEventBus,
   makeVerifierCacheReadModelQueueWorker,
   makeVerifierCacheReadModelWorker,
+  makeVerifierCacheReadModelWorkItemAuthorizer,
   persistenceError,
   startScannerDecisionHttpRuntime,
   type ArtifactPublicationServiceShape,
@@ -134,6 +135,7 @@ const runLiveScannerDecisionCacheDrill = (connectionString: string) =>
           batch_size: 10,
           claim_ttl_ms: 60_000,
           now: deterministicClock(materializedAt, completedAt),
+          authorizer: makeVerifierCacheReadModelWorkItemAuthorizer(artifactStore),
         },
       )
       const workerReport = yield* queueWorker.processOnce()

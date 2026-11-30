@@ -24,6 +24,10 @@ def main() -> int:
             print(f"FAIL: {args.command} exited {args.tool_status}", file=sys.stderr)
         return 1
 
+    if not isinstance(report, dict):
+        print(f"FAIL: {args.command} report must be a JSON object", file=sys.stderr)
+        return 1
+
     failures = check_bandit(report, args) if args.command == "bandit" else check_semgrep(report, args)
 
     if args.tool_status != 0:
@@ -39,6 +43,16 @@ def main() -> int:
 def check_bandit(report: dict, args: argparse.Namespace) -> list[str]:
     failures: list[str] = []
     totals = report.get("metrics", {}).get("_totals", {})
+
+    errors = report.get("errors")
+    if not isinstance(errors, list):
+        failures.append("bandit report is missing its scan errors list")
+    else:
+        for error in errors:
+            failures.append(
+                f"bandit scan error at {error.get('filename')}: "
+                f"{first_line(error.get('reason'))}"
+            )
 
     for result in report.get("results", []):
         failures.append(
@@ -82,7 +96,7 @@ def check_bandit(report: dict, args: argparse.Namespace) -> list[str]:
             f"bandit scanned {loc} lines, below the {args.min_loc} floor -- the scan scope collapsed"
         )
 
-    if not failures:
+    if not failures and args.tool_status == 0:
         print(
             f"PASS: bandit clean over {loc} lines, "
             f"{skipped} id-scoped suppressions, 0 blanket."
@@ -114,8 +128,10 @@ def check_semgrep(report: dict, args: argparse.Namespace) -> list[str]:
     # crashed the matcher 600 times and took real analysis down with them, 8
     # reported where 16 existed. The cap keeps lost coverage loud rather than
     # letting it read as a clean scan.
-    errors = (report.get("errors") or [])
-    if len(errors) > args.max_errors:
+    errors = report.get("errors")
+    if not isinstance(errors, list):
+        failures.append("semgrep report is missing its scan errors list")
+    elif len(errors) > args.max_errors:
         failures.append(
             f"semgrep reported {len(errors)} errors, above the {args.max_errors} cap; "
             "a crashing rule silently drops the findings it would have matched"
@@ -126,7 +142,7 @@ def check_semgrep(report: dict, args: argparse.Namespace) -> list[str]:
                 f"{error.get('path')}: {first_line(error.get('message'))}"
             )
 
-    if not failures:
+    if not failures and args.tool_status == 0:
         print(
             f"PASS: semgrep clean over {scanned} targets, "
             f"{len(errors)} error(s) within the {args.max_errors} cap."

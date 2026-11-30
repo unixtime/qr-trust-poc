@@ -65,6 +65,7 @@
             "timeout",
             "auth_failed",
             "malformed",
+            "no_match",
             "unavailable"
           ]
         },

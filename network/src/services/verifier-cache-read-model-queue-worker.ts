@@ -103,11 +103,11 @@ export const makeVerifierCacheReadModelQueueWorker = (
         for (const record of records) {
           const result = yield* Effect.either(
             Effect.gen(function* () {
-              if (options.authorizer) {
-                yield* options.authorizer.authorize(record.work_item)
-              }
+              const authorization = options.authorizer
+                ? yield* options.authorizer.authorize(record.work_item)
+                : undefined
 
-              return yield* readModelWorker.process(record.work_item)
+              return yield* readModelWorker.process(record.work_item, authorization)
             }),
           )
 

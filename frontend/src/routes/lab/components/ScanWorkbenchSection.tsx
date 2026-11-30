@@ -1,4 +1,4 @@
-import { type ChangeEvent, useEffect, useRef, useState } from "react"
+import { type ChangeEvent, useLayoutEffect, useRef, useState } from "react"
 import {
   Camera,
   CameraOff,
@@ -42,6 +42,7 @@ import { useT, type MessageKey } from "@/i18n"
 import { cn } from "@/lib/utils"
 import DecisionPanel from "@/routes/lab/components/DecisionPanel"
 import StatusPanel from "@/routes/lab/components/StatusPanel"
+import { scannerHoldMs, scannerOpenTarget } from "@/routes/lab/scanner-open-policy"
 import { trustStatusTone } from "@/routes/lab/trust-tone"
 import type { ScanWorkbenchSectionProps } from "@/routes/lab/types"
 
@@ -105,6 +106,10 @@ const reasonCopy = {
   destination_mismatch: {
     labelKey: "lab.reason.destinationMismatch.label",
     detailKey: "lab.reason.destinationMismatch.detail",
+  },
+  destination_policy_unavailable: {
+    labelKey: "lab.reason.destinationPolicyUnavailable.label",
+    detailKey: "lab.reason.destinationPolicyUnavailable.detail",
   },
   embedded_credentials: {
     labelKey: "lab.reason.embeddedCredentials.label",
@@ -203,6 +208,9 @@ function scannerPreviewSummaryKey(decision: ScanDecision): MessageKey | null {
     if (reasons.includes("destination_mismatch")) {
       return "lab.scanner.summary.destinationMismatch"
     }
+    if (reasons.includes("destination_policy_unavailable")) {
+      return "lab.reason.destinationPolicyUnavailable.detail"
+    }
     return "lab.scanner.summary.blocked"
   }
   if (reasons.includes("plain_url")) {
@@ -225,18 +233,6 @@ function riskPillClass(level: "green" | "amber" | "red"): string {
     return "border-trust-red/25 bg-trust-red/10 text-trust-red"
   }
   return "border-trust-amber/25 bg-trust-amber/10 text-trust-amber"
-}
-
-function scannerDestinationUrl(decision: ScanDecision) {
-  return (
-    decision.contract?.destination.final_url ||
-    decision.contract?.destination.resolver_url ||
-    decision.contract?.destination.url ||
-    decision.destination.final_url ||
-    decision.destination.resolver_url ||
-    decision.destination.display_url ||
-    ""
-  )
 }
 
 function scannerTrustPath(decision: ScanDecision) {
@@ -272,7 +268,8 @@ function HoldToOpenButton({
   onHoldComplete: (decision: ScanDecision, elapsedMs: number) => void
 }) {
   const t = useT()
-  const [isHolding, setIsHolding] = useState(false)
+  const [holdingDecision, setHoldingDecision] = useState<ScanDecision | null>(null)
+  const isHolding = holdingDecision === decision
   const startedAtRef = useRef<number | null>(null)
   const timerRef = useRef<number | null>(null)
 
@@ -286,38 +283,39 @@ function HoldToOpenButton({
   function startHold() {
     if (timerRef.current !== null) return
     startedAtRef.current = window.performance.now()
-    setIsHolding(true)
+    setHoldingDecision(decision)
     onHoldStart(decision)
     timerRef.current = window.setTimeout(() => {
-      const elapsedMs = startedAtRef.current
-        ? Math.round(window.performance.now() - startedAtRef.current)
-        : holdMs
+      const startedAt = startedAtRef.current
       clearHoldTimer()
       startedAtRef.current = null
-      setIsHolding(false)
-      onHoldComplete(decision, elapsedMs)
+      setHoldingDecision(null)
+      if (startedAt !== null) {
+        onHoldComplete(decision, Math.round(window.performance.now() - startedAt))
+      }
     }, holdMs)
   }
 
   function cancelHold() {
     if (timerRef.current === null) return
-    const elapsedMs = startedAtRef.current
+    const elapsedMs = startedAtRef.current !== null
       ? Math.round(window.performance.now() - startedAtRef.current)
       : 0
     clearHoldTimer()
     startedAtRef.current = null
-    setIsHolding(false)
+    setHoldingDecision(null)
     onHoldCancel(decision, elapsedMs)
   }
 
-  useEffect(
+  useLayoutEffect(
     () => () => {
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current)
         timerRef.current = null
       }
+      startedAtRef.current = null
     },
-    [],
+    [decision],
   )
 
   return (
@@ -330,6 +328,7 @@ function HoldToOpenButton({
       onPointerUp={cancelHold}
       onPointerLeave={cancelHold}
       onPointerCancel={cancelHold}
+      onBlur={cancelHold}
       onKeyDown={(event) => {
         if (event.repeat) return
         if (event.key === " " || event.key === "Enter") {
@@ -372,7 +371,8 @@ function ScannerDecisionPanel({
   const t = useT()
   const tone = scannerDecisionTone(decision)
   const scannerUx = decision.scanner_ux
-  const destinationUrl = scannerDestinationUrl(decision)
+  const holdMs = scannerHoldMs(decision)
+  const destinationUrl = scannerOpenTarget(decision, holdMs)
   const destination =
     scannerUx?.destination_display ||
     decision.contract?.destination.display_host ||
@@ -409,9 +409,7 @@ function ScannerDecisionPanel({
         ? "lab.scanner.action.openAvailable"
         : "lab.scanner.action.openNotAdvised",
     )
-  const holdToOpen = decision.contract?.hold_to_open
-  const holdRequired = scannerUx?.hold_required ?? holdToOpen?.required ?? false
-  const holdMs = scannerUx?.hold_ms ?? holdToOpen?.duration_ms ?? 0
+  const holdRequired = holdMs > 0
   const holdCopy = holdRequired
     ? t("lab.scanner.hold.required", { ms: holdMs })
     : t("lab.scanner.hold.notRequired")
@@ -544,7 +542,7 @@ function ScannerDecisionPanel({
                       {step.message}
                     </p>
                   ) : null}
-                  {step.reason_codes.length ? (
+                  {step.reason_codes?.length ? (
                     <div className="mt-2 flex flex-wrap gap-1.5">
                       {step.reason_codes.map((code) => (
                         <span
@@ -569,11 +567,13 @@ function ScannerDecisionPanel({
           <div className="mt-2 text-sm font-semibold text-current">
             {finalAction}
           </div>
-          <div className="mt-1 text-xs leading-5 text-current/64">
-            {holdCopy}
-          </div>
+          {destinationUrl ? (
+            <div className="mt-1 text-xs leading-5 text-current/64">
+              {holdCopy}
+            </div>
+          ) : null}
           <div className="mt-3 flex flex-wrap gap-2">
-            {decision.open_allowed && destinationUrl ? (
+            {destinationUrl ? (
               holdRequired ? (
                 <HoldToOpenButton
                   decision={decision}
@@ -680,7 +680,7 @@ export function ScanWorkbenchSection({
   const [isCameraPanelOpen, setIsCameraPanelOpen] = useState(false)
 
   function toggleCameraPanel() {
-    if (isCameraPanelOpen && isCameraRunning) {
+    if (isCameraPanelOpen && (isStartingCamera || isCameraRunning)) {
       stopCamera()
     }
     setIsCameraPanelOpen(!isCameraPanelOpen)
@@ -842,7 +842,7 @@ export function ScanWorkbenchSection({
                       ? t("lab.workbench.camera.starting")
                       : t("lab.workbench.camera.start")}
                   </Button>
-                  <Button variant="outline" onClick={stopCamera} disabled={!isCameraRunning}>
+                  <Button variant="outline" onClick={stopCamera} disabled={!isStartingCamera && !isCameraRunning}>
                     <CameraOff data-icon="inline-start" />
                     {t("lab.workbench.camera.stop")}
                   </Button>

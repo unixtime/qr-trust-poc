@@ -9,6 +9,10 @@ import {
   type ScannerFleetEvidencePacket,
   type ScannerFleetEvidenceRow,
 } from "../index.js"
+import {
+  validateScannerAccessibilityTrace,
+} from "../services/iphone-evidence-artifact-content.js"
+import { hasCompletePngStructure } from "../services/png-artifact.mjs"
 
 interface MissingArtifact extends ScannerFleetEvidenceArtifactRef {}
 
@@ -167,103 +171,19 @@ async function validateArtifactContent(
   }
 
   if (ref.kind === "accessibility") {
-    return validateAccessibilityTrace(await readFile(artifactPath, "utf8"), row)
+    return validateScannerAccessibilityTrace(
+      await readFile(artifactPath, "utf8"),
+      row,
+      packet.capture_semantics,
+    )
   }
 
   const artifactBytes = await readFile(artifactPath)
-  if (!hasPngSignature(artifactBytes)) {
-    return "artifact is not a PNG file"
+  if (!hasCompletePngStructure(artifactBytes)) {
+    return "artifact has invalid or incomplete PNG structure"
   }
 
   return undefined
-}
-
-function hasPngSignature(bytes: Uint8Array): boolean {
-  const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
-  if (bytes.length < signature.length) {
-    return false
-  }
-
-  return signature.every((byte, index) => bytes[index] === byte)
-}
-
-function validateAccessibilityTrace(
-  text: string,
-  row: ScannerFleetEvidenceRow,
-): string | undefined {
-  if (/\b(TODO|PLACEHOLDER|REPLACE (THIS|WITH))\b|\.\.\./i.test(text)) {
-    return "accessibility trace still contains placeholder text"
-  }
-
-  if (!fieldEquals(text, "fixture_id", row.fixture_id)) {
-    return `accessibility trace must include fixture_id: ${row.fixture_id}`
-  }
-
-  if (!fieldEquals(text, "decision_state", row.decision_state)) {
-    return `accessibility trace must include decision_state: ${row.decision_state}`
-  }
-
-  if (
-    !fieldEquals(text, "decision_color", row.decision_color) &&
-    !statusMentionsColor(text, row.decision_color)
-  ) {
-    return `accessibility trace must include decision_color: ${row.decision_color}`
-  }
-
-  if (!fieldExists(text, "title")) {
-    return "accessibility trace must include a title field"
-  }
-
-  if (!fieldExists(text, "message")) {
-    return "accessibility trace must include a message field"
-  }
-
-  return undefined
-}
-
-function fieldExists(text: string, fieldName: string): boolean {
-  return fieldValue(text, fieldName) !== undefined
-}
-
-function fieldEquals(text: string, fieldName: string, expected: string): boolean {
-  const actual = fieldValue(text, fieldName)
-  if (actual === undefined) {
-    return false
-  }
-
-  return normalizeTraceValue(actual) === normalizeTraceValue(expected)
-}
-
-function statusMentionsColor(
-  text: string,
-  expectedColor: ScannerFleetEvidenceRow["decision_color"],
-): boolean {
-  const status = fieldValue(text, "status")
-  if (status === undefined) {
-    return false
-  }
-
-  return normalizeTraceValue(status).includes(normalizeTraceValue(expectedColor))
-}
-
-function fieldValue(text: string, fieldName: string): string | undefined {
-  // detect-non-literal-regexp wants a literal pattern. The only interpolated
-  // value is fieldName, and it passes through escapeRegExp first -- the
-  // mitigation the rule exists to demand is inside the flagged expression.
-  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
-  const fieldPattern = new RegExp(
-    `^\\s*${escapeRegExp(fieldName)}\\s*:\\s*(.+?)\\s*$`,
-    "im",
-  )
-  return text.match(fieldPattern)?.[1]?.trim()
-}
-
-function normalizeTraceValue(value: string): string {
-  return value.trim().replace(/\s+/g, " ").toLowerCase()
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
 function printTextReport(report: ArtifactStatusReport): void {

@@ -10,6 +10,7 @@ OVERWRITE="${IPHONE_EVIDENCE_OVERWRITE:-false}"
 ALLOW_PARTIAL="${IPHONE_EVIDENCE_ALLOW_PARTIAL:-false}"
 SKIP_EXISTING="${IPHONE_EVIDENCE_SKIP_EXISTING:-false}"
 PREFER_NEWEST="${QRTRUST_EVIDENCE_IMPORT_PREFER_NEWEST:-false}"
+APP_EXPORT="${QRTRUST_EVIDENCE_IMPORT_APP_EXPORT:-false}"
 failures=0
 imports=0
 skips=0
@@ -24,7 +25,8 @@ usage() {
 Usage:
   sh scripts/import_iphone_evidence.sh /path/to/exported-iphone-evidence
 
-The source directory must contain the exact artifact basenames referenced by:
+The source directory must contain the artifact basenames in the selected packet.
+The default packet is:
   docs/public/network-contracts/examples/scanner-fleet-evidence-reference.json
 
 Examples:
@@ -35,7 +37,9 @@ Examples:
 Set IPHONE_EVIDENCE_OVERWRITE=true to replace existing destination artifacts.
 Set IPHONE_EVIDENCE_ALLOW_PARTIAL=true to import only artifacts present in the source.
 Set IPHONE_EVIDENCE_SKIP_EXISTING=true to leave existing destination artifacts unchanged.
-macOS duplicate-export names such as accepted 2.png are accepted.
+Set QRTRUST_SCANNER_FLEET_EVIDENCE_PACKET to use a reviewed alternate packet.
+Observed app exports use the exact manifest and filenames.
+Other imports accept macOS duplicate-export names such as accepted 2.png.
 Set QRTRUST_EVIDENCE_IMPORT_PREFER_NEWEST=true to choose the newest matching
 artifact when exact and duplicate export names are both present.
 EOF
@@ -60,24 +64,35 @@ artifact_list() {
   node -e '
 const fs = require("node:fs")
 const packet = JSON.parse(fs.readFileSync(process.argv[1], "utf8"))
+const {
+  readObservedScannerExport, requireReviewedRedirectPacket, scannerArtifactFields, scannerCaptureSemantics,
+} = require(process.argv[4])
+const semantics = scannerCaptureSemantics(packet)
+const sourceDir = process.argv[2]
+const entries = fs.readdirSync(sourceDir)
+requireReviewedRedirectPacket(entries, packet)
+const observedExport = readObservedScannerExport(sourceDir, entries, packet, process.argv[3] === "true")
 
 for (const row of packet.evidence_rows) {
-  const refs = [
-    ["screenshot", row.screenshot_ref],
-    ["history_entry", row.history_entry_ref],
-    ["accessibility", row.accessibility_ref],
-  ]
-
-  for (const [kind, refPath] of refs) {
-    console.log([kind, row.fixture_id, row.decision_id, row.decision_color, row.decision_state, refPath].join("\t"))
+  if (observedExport && !observedExport.matches.has(row.fixture_id)) continue
+  for (const [kind, field] of Object.entries(scannerArtifactFields)) {
+    console.log([kind, row.fixture_id, row.decision_id, row.decision_color, row.decision_state,
+      row[field], semantics, observedExport ? "app" : "files"].join("\t"))
   }
 }
-' "$PACKET_ABS"
+' "$PACKET_ABS" "$SOURCE_DIR" "$APP_EXPORT" "$REPO_ROOT/scripts/scanner_app_export.cjs"
 }
 
 resolve_source_artifact() {
   expected_filename="$1"
   exact_path="${SOURCE_DIR}/${expected_filename}"
+
+  if [ "$capture_source" = "app" ]; then
+    if [ -f "$exact_path" ]; then
+      printf "%s\n" "$exact_path"
+    fi
+    return
+  fi
 
   case "$expected_filename" in
     *.*)
@@ -148,6 +163,7 @@ check_source_artifact() {
   fixture_id="$3"
   decision_color="$4"
   decision_state="$5"
+  semantics="$6"
 
   size_bytes="$(wc -c < "$artifact" | tr -d '[:space:]')"
   case "$kind" in
@@ -157,7 +173,7 @@ check_source_artifact() {
         return 1
       fi
 
-      if ! validate_accessibility_trace "$artifact" "$fixture_id" "$decision_color" "$decision_state"; then
+      if ! validate_accessibility_trace "$artifact" "$fixture_id" "$decision_color" "$decision_state" "$semantics"; then
         fail "${artifact} does not match ${fixture_id} (${decision_color}/${decision_state}) accessibility trace requirements"
         return 1
       fi
@@ -168,8 +184,8 @@ check_source_artifact() {
         return 1
       fi
 
-      if ! is_png_file "$artifact"; then
-        fail "${artifact} is not a PNG file"
+      if ! node "$REPO_ROOT/scripts/check_evidence_png.mjs" "$artifact"; then
+        fail "${artifact} has invalid or incomplete PNG structure"
         return 1
       fi
 
@@ -195,20 +211,10 @@ check_source_artifact() {
   return 0
 }
 
-is_png_file() {
-  node - "$1" <<'NODE'
-const fs = require("node:fs")
-const artifact = process.argv[2]
-const bytes = fs.readFileSync(artifact)
-const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
-process.exit(signature.every((byte, index) => bytes[index] === byte) ? 0 : 1)
-NODE
-}
-
 validate_accessibility_trace() {
-  node - "$1" "$2" "$3" "$4" <<'NODE'
+  node - "$1" "$2" "$3" "$4" "$5" <<'NODE'
 const fs = require("node:fs")
-const [artifact, fixtureId, decisionColor, decisionState] = process.argv.slice(2)
+const [artifact, fixtureId, decisionColor, decisionState, semantics] = process.argv.slice(2)
 const text = fs.readFileSync(artifact, "utf8")
 
 const fail = (message) => {
@@ -254,6 +260,16 @@ if (fieldValue("title") === undefined) {
 if (fieldValue("message") === undefined) {
   fail("missing message field")
 }
+
+if (semantics === "observed-navigation-v1" && decisionColor === "red") {
+  if (!fieldEquals("opening_refused", "true") || !fieldEquals("hold_required", "false")) {
+    fail("observed red accessibility trace must record opening_refused: true and hold_required: false")
+  }
+  if (fixtureId === "red_redirect_destination_unverified" &&
+    !fieldEquals("residual.redirect_flow", "unavailable (resolution-unavailable)")) {
+    fail("unverified redirect accessibility trace must record the resolution-unavailable residual")
+  }
+}
 NODE
 }
 
@@ -264,6 +280,8 @@ import_artifact() {
   decision_color="$4"
   decision_state="$5"
   ref_path="$6"
+  semantics="$7"
+  capture_source="$8"
   source_name="$(basename "$ref_path")"
   source_artifact="$(resolve_source_artifact "$source_name")"
   expected_source_artifact="${SOURCE_DIR}/${source_name}"
@@ -287,7 +305,7 @@ import_artifact() {
     return
   fi
 
-  if ! check_source_artifact "$source_artifact" "$kind" "$fixture_id" "$decision_color" "$decision_state"; then
+  if ! check_source_artifact "$source_artifact" "$kind" "$fixture_id" "$decision_color" "$decision_state" "$semantics"; then
     return
   fi
 
@@ -319,8 +337,8 @@ artifact_list > "$ARTIFACT_LIST"
 printf "Importing native scanner-fleet evidence from %s\n" "$SOURCE_DIR"
 printf "Using packet: %s\n" "$PACKET_ABS"
 
-while IFS="$(printf '\t')" read -r kind fixture_id decision_id decision_color decision_state ref_path; do
-  import_artifact "$kind" "$fixture_id" "$decision_id" "$decision_color" "$decision_state" "$ref_path"
+while IFS="$(printf '\t')" read -r kind fixture_id decision_id decision_color decision_state ref_path semantics capture_source; do
+  import_artifact "$kind" "$fixture_id" "$decision_id" "$decision_color" "$decision_state" "$ref_path" "$semantics" "$capture_source"
 done < "$ARTIFACT_LIST"
 
 if [ "$failures" -gt 0 ]; then

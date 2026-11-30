@@ -18,6 +18,7 @@ import {
   CACHE_MATERIALIZED_AFTER_EXPIRY_WARNING,
   makeVerifierCacheMaterializationService,
 } from "./verifier-cache-materialization.js"
+import type { VerifierCacheWorkItemAuthorizationReport } from "./verifier-cache-work-item-authorization.js"
 
 export interface VerifierCacheReadModelArtifactRefs {
   readonly root_manifest_artifact_id: string
@@ -39,6 +40,14 @@ export interface VerifierCacheReadModelWorkItem {
   readonly scanner_probes?: ReadonlyArray<VerifierCacheScannerProbe>
 }
 
+export interface VerifierCacheReadModelArtifacts {
+  readonly root_manifest: SignedArtifact
+  readonly delegated_authority_manifest: SignedArtifact
+  readonly issuer_record: SignedArtifact
+  readonly destination_policy: SignedArtifact
+  readonly status_event: SignedArtifact
+}
+
 export interface VerifierCacheReadModelWorkerReport {
   readonly verifier_id: string
   readonly cache_entry_id: string
@@ -52,6 +61,7 @@ export interface VerifierCacheReadModelWorkerReport {
 export interface VerifierCacheReadModelWorkerShape {
   readonly process: (
     input: VerifierCacheReadModelWorkItem,
+    authorization?: VerifierCacheWorkItemAuthorizationReport,
   ) => Effect.Effect<VerifierCacheReadModelWorkerReport, NetworkError>
 }
 
@@ -60,19 +70,34 @@ export const makeVerifierCacheReadModelWorker = (
   persistence: PostgresPersistenceServiceShape,
   eventBus: EventBusShape,
 ): VerifierCacheReadModelWorkerShape => ({
-  process: (input) =>
+  process: (input, authorization) =>
     Effect.gen(function* () {
-      const artifacts = yield* fetchMaterializationArtifacts(
-        artifactStore,
-        input.artifacts,
-      )
+      const artifacts = authorization
+        ? authorization.verified_artifacts
+        : yield* fetchMaterializationArtifacts(artifactStore, input.artifacts)
+      const refs = input.artifacts
+      if (
+        authorization &&
+        (!artifacts ||
+          authorization.verifier_id !== input.verifier_id ||
+          artifacts.root_manifest.artifact_id !== refs.root_manifest_artifact_id ||
+          artifacts.delegated_authority_manifest.artifact_id !==
+            refs.delegated_authority_manifest_artifact_id ||
+          artifacts.issuer_record.artifact_id !== refs.issuer_record_artifact_id ||
+          artifacts.destination_policy.artifact_id !==
+            refs.destination_policy_artifact_id ||
+          artifacts.status_event.artifact_id !== refs.status_event_artifact_id)
+      ) {
+        return yield* Effect.fail(
+          contractValidationError(
+            "Verified artifacts do not match the cache work item.",
+            { verifier_id: input.verifier_id, artifacts: refs },
+          ),
+        )
+      }
       const materializer = makeVerifierCacheMaterializationService()
       const materialized = yield* materializer.materialize({
-        root_manifest: artifacts.root_manifest,
-        delegated_authority_manifest: artifacts.delegated_authority_manifest,
-        issuer_record: artifacts.issuer_record,
-        destination_policy: artifacts.destination_policy,
-        status_event: artifacts.status_event,
+        ...artifacts,
         materialized_at: input.materialized_at,
       })
 
@@ -99,6 +124,14 @@ export const makeVerifierCacheReadModelWorker = (
             policy: materialized.destination_policy_projection,
             source_artifact_hashes: materialized.source_artifact_hashes,
             freshness_status: materializedAfterExpiry ? "expired" : "fresh",
+            // Materialization checks both active endorsements on the same
+            // artifact snapshots that passed signature verification.
+            ...(authorization && {
+              authority_context: {
+                root_manifest_authorizes_authority: true,
+                delegated_authority_authorizes_issuer: true,
+              },
+            }),
           },
         ],
         scanner_decisions: scannerDecisions.map((decision) => ({
@@ -122,16 +155,7 @@ export const makeVerifierCacheReadModelWorker = (
 const fetchMaterializationArtifacts = (
   artifactStore: ArtifactStoreShape,
   refs: VerifierCacheReadModelArtifactRefs,
-): Effect.Effect<
-  {
-    readonly root_manifest: SignedArtifact
-    readonly delegated_authority_manifest: SignedArtifact
-    readonly issuer_record: SignedArtifact
-    readonly destination_policy: SignedArtifact
-    readonly status_event: SignedArtifact
-  },
-  NetworkError
-> =>
+): Effect.Effect<VerifierCacheReadModelArtifacts, NetworkError> =>
   Effect.gen(function* () {
     const rootManifest = yield* fetchRequiredArtifact(
       artifactStore,

@@ -1,7 +1,9 @@
+import { setTimeout as sleep } from "node:timers/promises"
 import {
   connect,
   DiscardPolicy,
   headers,
+  NatsError,
   RetentionPolicy,
   StorageType,
   type JetStreamClient,
@@ -17,6 +19,26 @@ import type {
   LiveJetStreamPublisherShape,
 } from "./nats-live-publisher.js"
 import type { JetStreamName } from "./nats-propagation.js"
+
+export const retryMissingJetStream = async (
+  ensureConsumer: () => Promise<void>,
+  signal?: AbortSignal,
+): Promise<void> => {
+  for (let retries = 0; ; retries += 1) {
+    try {
+      await ensureConsumer()
+      return
+    } catch (cause) {
+      // The publisher owns stream creation. Only a missing stream is transient
+      // here, so unrelated broker and authorization failures still surface.
+      const streamMissing = cause instanceof NatsError && cause.api_error?.err_code === 10059
+      if (!streamMissing || retries === 20 || signal?.aborted) {
+        throw cause
+      }
+    }
+    await sleep(250, undefined, { signal })
+  }
+}
 
 export interface NatsJsConnectionOptions {
   readonly servers: string | ReadonlyArray<string>

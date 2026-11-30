@@ -10,10 +10,13 @@ import type {
   EventOutboxPublishSuccess,
   EventOutboxRecord,
 } from "./event-outbox-publisher.js"
-import type { SqlCommand } from "./postgres-persistence.js"
+import type {
+  PostgresStatementSinkShape,
+  SqlCommand,
+} from "./postgres-persistence.js"
 
 export interface PostgresEventOutboxWorkerExecutorShape {
-  readonly execute: (command: SqlCommand) => Effect.Effect<SqlCommand, NetworkError>
+  readonly execute: PostgresStatementSinkShape["execute"]
   readonly queryEventOutbox: (
     command: SqlCommand,
   ) => Effect.Effect<ReadonlyArray<EventOutboxRecord>, NetworkError>
@@ -25,25 +28,27 @@ export const makePostgresEventOutboxWorkerStore = (
 ): EventOutboxWorkerStoreShape => ({
   claimPending: (input) =>
     executor.queryEventOutbox(claimEventOutboxBatchCommand(input)),
-  markPublished: (successes, publishedAt) =>
+  markPublished: (successes, publishedAt, claimId) =>
     Effect.gen(function* () {
       if (successes.length === 0) {
         return 0
       }
 
-      yield* executor.execute(
-        markEventOutboxPublishedCommand(successes, publishedAt),
+      const result = yield* executor.execute(
+        markEventOutboxPublishedCommand(successes, publishedAt, claimId),
       )
-      return successes.length
+      return result.row_count ?? 0
     }),
-  markFailed: (failures, failedAt) =>
+  markFailed: (failures, _failedAt, claimId) =>
     Effect.gen(function* () {
       if (failures.length === 0) {
         return 0
       }
 
-      yield* executor.execute(markEventOutboxFailedCommand(failures, failedAt))
-      return failures.length
+      const result = yield* executor.execute(
+        markEventOutboxFailedCommand(failures, claimId),
+      )
+      return result.row_count ?? 0
     }),
 })
 
@@ -84,7 +89,7 @@ returning
   outbox.payload
 `.trim(),
   values: [
-    input.worker_id,
+    input.claim_id,
     input.claimed_at.toISOString(),
     input.batch_size,
     input.claim_expires_at.toISOString(),
@@ -95,6 +100,7 @@ returning
 export const markEventOutboxPublishedCommand = (
   successes: ReadonlyArray<EventOutboxPublishSuccess>,
   publishedAt: Date,
+  claimId: string,
 ): SqlCommand => ({
   name: "event_outbox.mark_published",
   text: `
@@ -112,16 +118,19 @@ set
   last_error = null
 from published
 where outbox.outbox_id = published.outbox_id
+  and outbox.publish_status = 'publishing'
+  and outbox.claimed_by = $3::text
 `.trim(),
   values: [
     publishedAt.toISOString(),
     jsonb(successes.map((success) => ({ outbox_id: success.outbox_id }))),
+    claimId,
   ],
 })
 
 export const markEventOutboxFailedCommand = (
   failures: ReadonlyArray<EventOutboxPublishFailure>,
-  failedAt: Date,
+  claimId: string,
 ): SqlCommand => ({
   name: "event_outbox.mark_failed",
   text: `
@@ -138,6 +147,8 @@ set
   last_error = left(failed.reason, 1000)
 from failed
 where outbox.outbox_id = failed.outbox_id
+  and outbox.publish_status = 'publishing'
+  and outbox.claimed_by = $2::text
 `.trim(),
   values: [
     jsonb(
@@ -146,6 +157,7 @@ where outbox.outbox_id = failed.outbox_id
         reason: failure.reason,
       })),
     ),
+    claimId,
   ],
 })
 

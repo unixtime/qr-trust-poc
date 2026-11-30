@@ -59,6 +59,20 @@ PoC. The repository carries the exact submitted
 [Markdown source](ietf/draft-elmasri-qr-trust-residuals-00.md) and
 [RFCXML v3](ietf/draft-elmasri-qr-trust-residuals-00.xml).
 
+## Navigation behavior
+
+The browser and iPhone present the verifier's decision and the reason for it.
+When the verifier recognizes an enrolled resolver and lacks observations of its
+final destination, the scanner shows **Redirect destination unverified** and
+blocks opening. The same opening refusal applies when evidence shows a policy
+violation. The explanation distinguishes the two outcomes.
+
+An unavailable verifier can lead to a warning with a hold-to-open action when
+the client can show a destination and local policy allows it. Red decisions
+block opening. The [scanner decision matrix](docs/public/SCANNER_DECISION_MATRIX.md)
+and [redirect policy](docs/public/SHORT_URL_REDIRECT_POLICY.md) describe the
+conditions in more detail.
+
 ## What the PoC demonstrates
 
 The implementation separates trust questions that are often collapsed into a

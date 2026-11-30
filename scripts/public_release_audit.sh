@@ -466,6 +466,7 @@ for file in \
   scripts/ios_provider_profile_evidence_check.sh \
   scripts/scanner_release_evidence_packet.sh \
   scripts/scanner_release_evidence_export_status.sh \
+  scripts/scanner_app_export.cjs \
   scripts/import_scanner_release_evidence_export.sh \
   scripts/scanner_release_evidence_todo.sh \
   scripts/ensure_external_database.sh \

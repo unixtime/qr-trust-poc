@@ -31,7 +31,7 @@ fi
 
 mkdir -p "${CERT_DIR}"
 
-CERT_NAMES=(localhost 127.0.0.1 ::1 "${LAN_IP}")
+CERT_NAMES=(localhost api 127.0.0.1 ::1 "${LAN_IP}")
 if [[ -n "${LOCAL_DNS}" ]]; then
   CERT_NAMES+=("${LOCAL_DNS}")
 fi

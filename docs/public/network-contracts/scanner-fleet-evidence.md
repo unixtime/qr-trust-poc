@@ -57,12 +57,34 @@ cd network && npm run scanner-fleet:evidence-smoke
 ```
 
 The smoke check packages the minimum fixture matrix, links each row to the
-active verifier profile fingerprint, requires hold-to-open evidence for every
-orange or red outcome, requires non-empty reason codes, requires screenshot,
+active verifier profile fingerprint, checks hold-to-open evidence, requires
+non-empty reason codes, requires screenshot,
 history, and accessibility references for every row, rejects raw URL-shaped
 domain fingerprints, rejects reused evidence artifact references, and proves the
 packet fails closed when required fixtures, profile fingerprints, hold gates,
 evidence references, red-outcome behavior, or privacy redaction are wrong.
+
+New packets that record the current scanner's navigation behavior set
+`capture_semantics` to `observed-navigation-v1`. A red row records
+`opened_by_user`, `hold_required`, and `hold_completed` as false. An orange
+row still requires a hold. The packet binds each row to its declared build
+and requires `red_redirect_destination_unverified` with state `unknown` and
+reason code `redirect_unobserved`. The corresponding accessibility trace
+records the `resolution-unavailable` residual. Every red trace records
+`opening_refused: true` and `hold_required: false`.
+
+Historical packets omit `capture_semantics`. Their validation retains the
+original resolver mismatch fixture and hold fields. The historical reference
+packet remains a reference artifact.
+
+When importing an app-rendered export, set
+`QRTRUST_SCANNER_FLEET_EVIDENCE_PACKET` to the reviewed observed-navigation
+packet. The scanner import reads the export manifest and selects entries
+marked `scan_result` with matching decisions and exact artifact names.
+The export status and both scanner import commands use this selection.
+Bundled reference fixtures cannot supply observed scanner evidence. To import
+separately recorded captures through the scanner-only command, use a source
+folder containing those captures.
 
 The packet smoke check validates references, not the backing files. Use the
 non-blocking artifact status command while capture is still in progress:
@@ -100,10 +122,10 @@ The reference matrix should include at least:
 The matrix may include additional local threats, but these outcomes are the
 minimum scanner-visible contract.
 
-The contract and service smoke checks enforce this minimum fixture set, require
-at least one evidence row for each fixture, verify that row colors and states
-match the fixture expectations, and require red/orange outcomes to carry
-hold-to-open evidence.
+The contract and service smoke checks require at least one row for each fixture
+in the selected matrix and check row colors and states against the fixture
+expectations. The observed-navigation matrix replaces the historical mismatch
+fixture with the unverified redirect fixture.
 
 ## User-Visible Acceptance
 

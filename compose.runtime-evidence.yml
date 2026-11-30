@@ -1,0 +1,121 @@
+services:
+  network-runtime-subscriber-worker:
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: ["node", "dist/programs/runtime-subscriber-worker-runtime.js"]
+    depends_on:
+      api:
+        condition: service_healthy
+      nats:
+        condition: service_started
+    environment:
+      QRTRUST_NETWORK_DATABASE_URL: ""
+      QRTRUST_NETWORK_NATS_PASSWORD: ""
+      QRTRUST_NETWORK_DATABASE_URL_FILE: /run/secrets/runtime_subscriber_database_url
+      QRTRUST_NETWORK_NATS_PASSWORD_FILE: /run/secrets/runtime_subscriber_nats_password
+    secrets:
+      - runtime_subscriber_database_url
+      - runtime_subscriber_nats_password
+
+  network-scanner-http:
+    profiles: [scanner-http]
+    build:
+      context: ./network
+      dockerfile: Dockerfile
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      QRTRUST_NETWORK_DATABASE_URL_FILE: /run/secrets/scanner_database_url
+      QRTRUST_SCANNER_DECISION_HOST: 0.0.0.0
+      QRTRUST_SCANNER_DECISION_PORT: "8090"
+      QRTRUST_SCANNER_VERIFIER_ID: ${QRTRUST_SCANNER_VERIFIER_ID:-verifier:reference-http-runtime}
+      QRTRUST_ACCEPTED_ROOT_PROGRAM_IDS: ${QRTRUST_ACCEPTED_ROOT_PROGRAM_IDS:-root:qrtrust-demo:2026}
+      QRTRUST_SCANNER_RUNTIME_PROVIDER_ID: ${QRTRUST_SCANNER_RUNTIME_PROVIDER_ID:-}
+    secrets:
+      - scanner_database_url
+    command: ["node", "dist/programs/scanner-decision-http-runtime.js"]
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - |
+          fetch("http://127.0.0.1:8090/healthz", { signal: AbortSignal.timeout(2000) })
+            .then((response) => process.exit(response.ok ? 0 : 1))
+            .catch(() => process.exit(1))
+      interval: 5s
+      timeout: 3s
+      retries: 6
+
+  network-runtime-collector:
+    profiles: [runtime-collector]
+    build:
+      context: ./network
+      dockerfile: Dockerfile
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      QRTRUST_NETWORK_DATABASE_URL_FILE: /run/secrets/collector_database_url
+      QRTRUST_RUNTIME_PROVIDER_TOKEN_FILE: /run/secrets/provider_token
+      QRTRUST_RUNTIME_PROVIDER_ID: ${QRTRUST_RUNTIME_PROVIDER_ID:-}
+      QRTRUST_RUNTIME_PROVIDER_ENDPOINT: ${QRTRUST_RUNTIME_PROVIDER_ENDPOINT:-}
+      QRTRUST_RUNTIME_PROVIDER_PROTOCOL: ${QRTRUST_RUNTIME_PROVIDER_PROTOCOL:-registered-json}
+    secrets:
+      - collector_database_url
+      - provider_token
+    entrypoint: ["node", "dist/programs/runtime-observation-acquire.js"]
+
+  network-scanner-audit-worker:
+    profiles: [scanner-audit]
+    build:
+      context: ./network
+      dockerfile: Dockerfile
+    command: ["node", "dist/programs/scanner-audit-worker-runtime.js"]
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      nats:
+        condition: service_started
+      api:
+        condition: service_healthy
+    environment:
+      QRTRUST_NETWORK_DATABASE_URL_FILE: /run/secrets/scanner_audit_database_url
+      QRTRUST_NETWORK_NATS_URL: ${QRTRUST_NETWORK_NATS_URL:-nats://nats:4222}
+      QRTRUST_NETWORK_NATS_USER: ${QRTRUST_SCANNER_AUDIT_NATS_USER:-qrtrust_scanner_audit_subscriber}
+      QRTRUST_NETWORK_NATS_PASSWORD_FILE: /run/secrets/scanner_audit_nats_password
+      QRTRUST_SCANNER_AUDIT_SUBSCRIBER_ID: ${QRTRUST_SCANNER_AUDIT_SUBSCRIBER_ID:-subscriber:scanner-audit}
+    secrets:
+      - scanner_audit_database_url
+      - scanner_audit_nats_password
+
+secrets:
+  runtime_subscriber_database_url:
+    file: ${QRTRUST_RUNTIME_SUBSCRIBER_DATABASE_URL_SECRET_FILE:-./local/runtime-evidence/runtime-subscriber-database-url}
+  runtime_subscriber_nats_password:
+    file: ${QRTRUST_RUNTIME_SUBSCRIBER_NATS_PASSWORD_SECRET_FILE:-./local/runtime-evidence/runtime-subscriber-nats-password}
+  scanner_database_url:
+    file: ${QRTRUST_SCANNER_DATABASE_URL_SECRET_FILE:-./local/runtime-evidence/scanner-database-url}
+  collector_database_url:
+    file: ${QRTRUST_COLLECTOR_DATABASE_URL_SECRET_FILE:-./local/runtime-evidence/collector-database-url}
+  provider_token:
+    file: ${QRTRUST_PROVIDER_TOKEN_SECRET_FILE:-./local/runtime-evidence/provider-token}
+  scanner_audit_database_url:
+    file: ${QRTRUST_SCANNER_AUDIT_DATABASE_URL_SECRET_FILE:-./local/runtime-evidence/scanner-audit-database-url}
+  scanner_audit_nats_password:
+    file: ${QRTRUST_SCANNER_AUDIT_NATS_PASSWORD_SECRET_FILE:-./local/runtime-evidence/scanner-audit-nats-password}

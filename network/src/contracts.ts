@@ -124,6 +124,7 @@ export const RuntimeSafetyObservationSchema = Schema.Struct({
       "timeout",
       "auth_failed",
       "malformed",
+      "no_match",
       "unavailable",
     ),
     checked_at: Schema.optional(DateTimeStringSchema),

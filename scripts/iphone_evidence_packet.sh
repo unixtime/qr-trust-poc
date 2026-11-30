@@ -87,6 +87,15 @@ for (const row of packet.evidence_rows) {
     "title: REPLACE WITH OBSERVED RESULT TITLE",
     "message: REPLACE WITH OBSERVED RESULT MESSAGE",
     "destination: REPLACE WITH OBSERVED DESTINATION OR none",
+    ...(packet.capture_semantics === "observed-navigation-v1" && row.decision_color === "red"
+      ? [
+        "opening_refused: REPLACE WITH OBSERVED OPENING REFUSAL",
+        "hold_required: REPLACE WITH OBSERVED HOLD AVAILABILITY",
+        ...(row.fixture_id === "red_redirect_destination_unverified"
+          ? ["residual.redirect_flow: REPLACE WITH OBSERVED REDIRECT RESIDUAL"]
+          : []),
+      ]
+      : []),
     "actions:",
     "- REPLACE WITH OBSERVED PRIMARY ACTION",
     "- REPLACE WITH OBSERVED SECONDARY ACTION OR none",
@@ -125,6 +134,11 @@ The expected evidence matrix now follows the scanner-fleet packet:
 \`\`\`text
 ${PACKET_JSON}
 \`\`\`
+
+A packet declaring \`observed-navigation-v1\` assigns an unobserved redirect its
+own fixture. Record its unknown decision, opening refusal, absence of a hold,
+and resolution-unavailable residual. Keep new physical captures private
+until reviewed. An unobserved redirect cannot fill a historical mismatch row.
 
 ## Runtime Setup
 

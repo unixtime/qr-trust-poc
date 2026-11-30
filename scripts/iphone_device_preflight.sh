@@ -51,10 +51,20 @@ first_physical_iphone_id() {
   '
 }
 
+check_https_status() {
+  status_url="$1"
+  set -- --fail --silent --show-error --proto '=https' --connect-timeout 4 --max-time 8 -- "$status_url"
+  if [ -n "$ca_file" ]; then
+    set -- --cacert "$ca_file" "$@"
+  fi
+  curl --disable "$@" >/dev/null
+}
+
 local_status_url="${IPHONE_LOCAL_STATUS_URL:-https://127.0.0.1:8443/verifier/status}"
 lan_ip="${IPHONE_LAN_IP:-$(detect_lan_ip | head -n 1 || true)}"
 local_hostname="$(detect_local_hostname | head -n 1 || true)"
 cert_file="${IPHONE_TLS_CERT_FILE:-local/https/verifier-lab.pem}"
+ca_file="${IPHONE_TLS_CA_FILE-local/https/mkcert-rootCA.pem}"
 
 if [ -n "${IPHONE_VERIFIER_BASE_URL:-}" ]; then
   verifier_base_url="$IPHONE_VERIFIER_BASE_URL"
@@ -81,10 +91,10 @@ else
 fi
 
 if command -v curl >/dev/null 2>&1; then
-  if curl -ksf "$local_status_url" >/dev/null 2>&1; then
-    pass "local HTTPS verifier status is reachable"
+  if check_https_status "$local_status_url"; then
+    pass "local HTTPS verifier status is reachable with a trusted certificate"
   else
-    fail "local HTTPS verifier status is not reachable at ${local_status_url}; start the stack first"
+    fail "local HTTPS verifier status could not be verified at ${local_status_url}; check the stack, certificate and IPHONE_TLS_CA_FILE"
   fi
 
   case "$verifier_base_url" in
@@ -93,10 +103,10 @@ if command -v curl >/dev/null 2>&1; then
       ;;
     *)
       lan_status_url="${verifier_base_url%/}/verifier/status"
-      if curl -ksf "$lan_status_url" >/dev/null 2>&1; then
-        pass "LAN HTTPS verifier status is reachable from this Mac"
+      if check_https_status "$lan_status_url"; then
+        pass "LAN HTTPS verifier status is reachable from this Mac with a trusted certificate"
       else
-        fail "LAN HTTPS verifier status is not reachable at ${lan_status_url}; check API_PUBLISH_HOST, firewall, or Wi-Fi"
+        fail "LAN HTTPS verifier status could not be verified at ${lan_status_url}; check binding, network, certificate and IPHONE_TLS_CA_FILE"
       fi
       ;;
   esac
@@ -130,17 +140,17 @@ fi
 if ! command -v xcrun >/dev/null 2>&1; then
   fail "xcrun is unavailable; install Xcode command line tools before native capture"
 else
-  device_list="$(xcrun devicectl list devices 2>&1 || true)"
+  device_list="$(xcrun devicectl list devices --timeout 12 2>&1 || true)"
   device_id="${IPHONE_DEVICE_ID:-$(printf "%s\n" "$device_list" | first_physical_iphone_id)}"
 
   if [ -z "$device_id" ]; then
     fail "no paired available physical iPhone was detected by devicectl"
     printf "%s\n" "$device_list" | sed 's/^/  /'
   else
-    pass "paired physical iPhone is available (${device_id})"
-    details="$(xcrun devicectl device info details --device "$device_id" 2>&1 || true)"
-
-    if printf "%s\n" "$details" | grep -Fq "developerModeStatus: enabled"; then
+    if ! details="$(xcrun devicectl device info details --device "$device_id" --timeout 12 2>&1)"; then
+      fail "could not read paired iPhone details; unlock and reconnect the iPhone"
+      printf "%s\n" "$details" | sed 's/^/  /'
+    elif printf "%s\n" "$details" | grep -Fq "developerModeStatus: enabled"; then
       pass "Developer Mode is enabled on the iPhone"
     elif printf "%s\n" "$details" | grep -Fq "developerModeStatus: disabled"; then
       fail "Developer Mode is disabled on the iPhone"

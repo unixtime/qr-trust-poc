@@ -5,9 +5,11 @@ import {
   InMemoryEventBusLive,
   decodePostgresArtifactPublicationWorkItemRows,
   destinationPolicyArtifactBody,
+  hashJson,
   makeArtifactPublicationQueueWorker,
   makeArtifactPublicationService,
   makeDestinationPolicyAwareArtifactPublicationService,
+  makeFixtureTrustArtifactSigner,
   makeInMemoryArtifactStore,
   makePostgresArtifactPublicationQueueStore,
   makePostgresDestinationPolicyPublicationContextResolver,
@@ -50,13 +52,22 @@ const program = Effect.gen(function* () {
     basePublisher,
     makePostgresDestinationPolicyPublicationContextResolver(contextExecutor),
   )
+  const signedPolicy = yield* makeFixtureTrustArtifactSigner().signTrustArtifact({
+    body: destinationPolicyArtifactBody(policy(namespace)),
+    signed_by: namespace.delegated_authority_id,
+    root_program_id: namespace.root_program_id,
+    delegated_authority_id: namespace.delegated_authority_id,
+  })
 
   const executor = makeRecordingQueueExecutor([
     rootManifestRow(),
-    destinationPolicyRow(
-      "22222222-2222-4222-8222-222222222222",
-      "art_policy_queue_guarded_v1",
-    ),
+    {
+      ...destinationPolicyRow(
+        "22222222-2222-4222-8222-222222222222",
+        "art_policy_queue_guarded_v1",
+      ),
+      canonical_json: JSON.stringify(signedPolicy.body),
+    },
     destinationPolicyRow(
       "33333333-3333-4333-8333-333333333333",
       "art_policy_queue_blocked_v1",
@@ -87,6 +98,10 @@ const program = Effect.gen(function* () {
     rootArtifact?.artifact_type === "root_manifest" &&
       policyArtifact?.artifact_type === "destination_policy",
     "successful queue items did not publish root and destination-policy artifacts",
+  )
+  yield* assertSmoke(
+    policyArtifact?.artifact_hash === `sha256:${hashJson(signedPolicy.body)}`,
+    "guarded publication changed the signed policy",
   )
   yield* assertSmoke(
     blockedArtifact === undefined && events.length === 2,

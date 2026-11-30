@@ -18,6 +18,7 @@ import type { NetworkEvent } from "./event-bus.js"
 import {
   natsGovernanceConsumerFilterConfig,
 } from "./nats-governance-subscriber.js"
+import { retryMissingJetStream } from "./nats-js-publisher.js"
 import type {
   PostgresPersistenceServiceShape,
 } from "./postgres-persistence.js"
@@ -224,9 +225,27 @@ const materializeRuntimeObservation = (
         persistenceError("Runtime observation artifact schema is invalid.", cause),
       ),
     )
+    const scope = observation.governance
+    const eventScope = event.envelope
+    if (
+      scope &&
+      (scope.root_program_id !== eventScope.root_program_id ||
+        scope.delegated_authority_id !== eventScope.delegated_authority_id ||
+        scope.issuer_id !== eventScope.issuer_id ||
+        scope.destination_policy_id !== eventScope.destination_policy_id)
+    ) {
+      return yield* Effect.fail(
+        persistenceError("Runtime observation scope does not match its event.", {
+          artifact_id: artifact.artifact_id,
+        }),
+      )
+    }
 
     yield* materializationPath.persistence.persistBatch({
-      runtime_observations: [observation],
+      runtime_observations: [{
+        ...observation,
+        source_artifact_hash: event.envelope.artifact_hash,
+      }],
     })
 
     return observation
@@ -247,7 +266,8 @@ const runtimeRejectionReason = (
   }
   if (
     message.includes("schema is invalid") ||
-    message.includes("artifact type is invalid")
+    message.includes("artifact type is invalid") ||
+    message.includes("scope does not match its event")
   ) {
     return "invalid_runtime_observation"
   }
@@ -261,7 +281,10 @@ const runSubscriber = async (
   materializationPath: NatsRuntimeSubscriberMaterializationPath,
 ): Promise<NatsRuntimeSubscriberReport> => {
   const streamName = config.stream_name ?? qrTrustRuntimeStreamName
-  await ensureDurableConsumer(connection, streamName, config)
+  await retryMissingJetStream(
+    () => ensureDurableConsumer(connection, streamName, config),
+    config.shutdown_signal,
+  )
 
   let receivedMessages = 0
   let observedMessages = 0

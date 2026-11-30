@@ -10,10 +10,16 @@ import {
   makeVerifierProfileDistributionReceipt,
   type ScannerFleetEvidenceArtifactRef,
   type ScannerFleetEvidencePacket,
+  type ScannerFleetApp,
   type VerifierProfileArtifact,
   type VerifierProfileDistributionPolicy,
   type VerifierProfileDistributionReceipt,
 } from "../index.js"
+import {
+  validateProviderAccessibilityTrace,
+  validateScannerAccessibilityTrace,
+} from "../services/iphone-evidence-artifact-content.js"
+import { hasCompletePngStructure } from "../services/png-artifact.mjs"
 
 const ROOT_DIR = fileURLToPath(new URL("../../../", import.meta.url))
 const DEFAULT_JSON_OUTPUT = fileURLToPath(
@@ -46,8 +52,6 @@ const DEFAULT_PROVIDER_PROFILE_EVIDENCE_PACKET = fileURLToPath(
     import.meta.url,
   ),
 )
-const DEFAULT_OBSERVED_AT = "2026-05-20T12:00:00.000Z"
-
 const DEFAULT_POLICY = {
   acceptedRootProgramIds: ["root:qrtrust-demo:2026"],
   acceptedDelegatedAuthorityIds: ["authority:qrtrust-demo:merchant-web"],
@@ -65,6 +69,8 @@ interface DeployedScannerReadinessCheck {
   readonly id:
     | "verifier_profile_distribution"
     | "scanner_fleet_packet_contract"
+    | "scanner_evidence_binding"
+    | "provider_profile_fixture_coverage"
     | "native_artifact_coverage"
     | "native_provider_profile_artifact_coverage"
   readonly status: CheckStatus
@@ -86,13 +92,18 @@ interface EvidenceArtifactIssue extends EvidenceArtifactRef {
 
 interface IosProviderProfileEvidencePacket {
   readonly packet_id: string
+  readonly scanner_app: ScannerFleetApp
   readonly evidence_rows: ReadonlyArray<IosProviderProfileEvidenceRow>
 }
 
 interface IosProviderProfileEvidenceRow {
   readonly fixture_id: string
+  readonly profile_state: string
+  readonly expected_status: string
+  readonly expected_user_signal: string
   readonly screenshot_ref: string
   readonly accessibility_ref: string
+  readonly required_labels: ReadonlyArray<string>
 }
 
 interface DeployedScannerReadinessReport {
@@ -100,6 +111,7 @@ interface DeployedScannerReadinessReport {
   readonly schema_version: "2026-05-22"
   readonly generated_at: string
   readonly observed_at: string
+  readonly physical_capture_status: "not_assessed"
   readonly status:
     | "blocked_by_profile"
     | "native_evidence_incomplete"
@@ -113,6 +125,7 @@ interface DeployedScannerReadinessReport {
   readonly scanner_fleet: {
     readonly packet_path: string
     readonly packet_id: string
+    readonly captured_scanner_build: string
     readonly required_fixtures: number
     readonly evidence_rows: number
     readonly required_artifacts: number
@@ -122,6 +135,7 @@ interface DeployedScannerReadinessReport {
   readonly provider_profile_evidence: {
     readonly packet_path: string
     readonly packet_id: string
+    readonly captured_scanner_build: string
     readonly evidence_rows: number
     readonly required_artifacts: number
     readonly present_artifacts: number
@@ -170,11 +184,12 @@ const program = Effect.gen(function* () {
   const captureDrillMarkdownPath =
     process.env.QRTRUST_SCANNER_FLEET_CAPTURE_DRILL_MD
     ?? DEFAULT_CAPTURE_DRILL_MARKDOWN
+  const generatedAt = new Date().toISOString()
   const observedAt =
-    process.env.QRTRUST_DEPLOYED_SCANNER_OBSERVED_AT ?? DEFAULT_OBSERVED_AT
+    process.env.QRTRUST_DEPLOYED_SCANNER_OBSERVED_AT ?? generatedAt
 
   const report = makeDeployedScannerReadinessReport({
-    generatedAt: new Date().toISOString(),
+    generatedAt,
     observedAt,
     verifierProfilePath,
     scannerFleetPacketPath,
@@ -189,6 +204,7 @@ const program = Effect.gen(function* () {
     JSON.stringify(
       {
         status: report.status,
+        physical_capture_status: report.physical_capture_status,
         profile: report.verifier_profile.status,
         artifacts: `${report.scanner_fleet.present_artifacts}/${report.scanner_fleet.required_artifacts}`,
         provider_profile_artifacts: `${report.provider_profile_evidence.present_artifacts}/${report.provider_profile_evidence.required_artifacts}`,
@@ -229,11 +245,34 @@ const makeDeployedScannerReadinessReport = (
   const profileCheck = validateVerifierProfile(profile, config.observedAt)
   const scannerArtifactRefs =
     collectScannerFleetEvidenceArtifactRefs(scannerFleetPacket)
-  const scannerArtifactIssues = validateEvidenceArtifacts(scannerArtifactRefs)
+  const scannerTraces = new Map(
+    scannerFleetPacket.evidence_rows.map((row) => [row.accessibility_ref, row]),
+  )
+  const scannerArtifactIssues = validateEvidenceArtifacts(
+    scannerArtifactRefs,
+    (path, text) => validateScannerAccessibilityTrace(
+      text,
+      scannerTraces.get(path),
+      scannerFleetPacket.capture_semantics,
+    ),
+  )
   const providerProfileArtifactRefs = collectProviderProfileArtifactRefs(
     providerProfileEvidencePacket,
   )
+  const providerTraces = new Map(
+    providerProfileEvidencePacket.evidence_rows.map((row) => [row.accessibility_ref, row]),
+  )
   const providerProfileArtifactIssues = validateEvidenceArtifacts(
+    providerProfileArtifactRefs,
+    (path, text) => validateProviderAccessibilityTrace(text, providerTraces.get(path)),
+  )
+  const bindingIssues = scannerEvidenceBindingIssues(
+    scannerFleetPacket,
+    providerProfileEvidencePacket,
+    profileCheck.receipt,
+  )
+  const providerFixtureIssues = providerProfileFixtureIssues(
+    providerProfileEvidencePacket,
     providerProfileArtifactRefs,
   )
   const profileStatus = profileCheck.receipt ? "active" : "invalid"
@@ -245,6 +284,8 @@ const makeDeployedScannerReadinessReport = (
     providerProfileEvidencePacket,
     providerProfileArtifactIssues,
     providerProfileArtifactRefs,
+    bindingIssues,
+    providerFixtureIssues,
   })
   const status = readinessStatus(checks)
 
@@ -253,7 +294,8 @@ const makeDeployedScannerReadinessReport = (
     schema_version: "2026-05-22",
     generated_at: config.generatedAt,
     observed_at: config.observedAt,
-    status: readinessStatus(checks),
+    physical_capture_status: "not_assessed",
+    status,
     verifier_profile: {
       path: repoPath(config.verifierProfilePath),
       status: profileStatus,
@@ -263,6 +305,7 @@ const makeDeployedScannerReadinessReport = (
     scanner_fleet: {
       packet_path: repoPath(config.scannerFleetPacketPath),
       packet_id: scannerFleetPacket.packet_id,
+      captured_scanner_build: scannerFleetPacket.scanner_app.build_version,
       required_fixtures: scannerFleetPacket.fixture_matrix.length,
       evidence_rows: scannerFleetPacket.evidence_rows.length,
       required_artifacts: scannerArtifactRefs.length,
@@ -273,6 +316,7 @@ const makeDeployedScannerReadinessReport = (
     provider_profile_evidence: {
       packet_path: repoPath(config.providerProfileEvidencePacketPath),
       packet_id: providerProfileEvidencePacket.packet_id,
+      captured_scanner_build: providerProfileEvidencePacket.scanner_app?.build_version ?? "unknown",
       evidence_rows: providerProfileEvidencePacket.evidence_rows.length,
       required_artifacts: providerProfileArtifactRefs.length,
       present_artifacts:
@@ -304,11 +348,13 @@ const makeDeployedScannerReadinessReport = (
       status,
       scannerArtifactIssues,
       providerProfileArtifactIssues,
+      bindingIssues,
+      providerFixtureIssues,
     }),
     review_notes: [
-      "This report checks the deployed-scanner boundary, not the whole network deployment.",
-      "An active verifier profile proves the scanner has managed trust-state configuration before scan time.",
-      "Native scanner evidence is intentionally separate; missing scanner-fleet or provider-profile artifacts keep the report below deployed-scanner review readiness.",
+      "The verdict covers reference packet bindings and artifact content checks.",
+      "An active verifier-profile receipt establishes distribution under the configured policy.",
+      "Physical-device capture and VoiceOver evidence require separate review of their origin and the installed build.",
     ],
   }
 }
@@ -356,6 +402,7 @@ const collectProviderProfileArtifactRefs = (
 
 const validateEvidenceArtifacts = (
   refs: ReadonlyArray<EvidenceArtifactRef>,
+  validateTrace: (path: string, text: string) => string | undefined,
 ): ReadonlyArray<EvidenceArtifactIssue> =>
   refs.flatMap((ref) => {
     const path = resolve(ROOT_DIR, ref.path)
@@ -380,6 +427,16 @@ const validateEvidenceArtifacts = (
         return [{ ...ref, reason: "untracked", bytes: stats.size }]
       }
 
+      let contentReason: string | undefined
+      if (ref.kind === "accessibility") {
+        contentReason = validateTrace(ref.path, readFileSync(path, "utf8"))
+      } else if (!hasCompletePngStructure(readFileSync(path))) {
+        contentReason = "artifact has invalid or incomplete PNG structure"
+      }
+      if (contentReason !== undefined) {
+        return [{ ...ref, reason: contentReason, bytes: stats.size }]
+      }
+
       return []
     } catch {
       return [{ ...ref, reason: "missing" }]
@@ -398,6 +455,63 @@ const isGitTracked = (repoPath: string): boolean => {
   }
 }
 
+const scannerEvidenceBindingIssues = (
+  fleet: ScannerFleetEvidencePacket,
+  provider: IosProviderProfileEvidencePacket,
+  receipt?: VerifierProfileDistributionReceipt,
+): string[] => {
+  const issues: string[] = []
+  const profile = fleet.active_verifier_profile
+  if (
+    receipt &&
+    (profile.profile_id !== receipt.profile_id ||
+      profile.profile_version !== receipt.profile_version ||
+      profile.profile_fingerprint !== receipt.profile_fingerprint)
+  ) {
+    issues.push("Scanner-fleet evidence identifies a different verifier profile.")
+  }
+  const scanner = fleet.scanner_app
+  if (
+    !scanner.build_version ||
+    fleet.evidence_rows.some((row) => row.scanner_build !== scanner.build_version)
+  ) {
+    issues.push("Scanner-fleet evidence rows do not all identify the packet's scanner build.")
+  }
+  if (
+    scanner.name !== provider.scanner_app?.name ||
+    scanner.platform !== provider.scanner_app?.platform ||
+    scanner.build_version !== provider.scanner_app?.build_version
+  ) {
+    issues.push("Scanner-fleet and provider-profile evidence identify different scanner builds.")
+  }
+  return issues
+}
+
+const providerProfileFixtureIssues = (
+  packet: IosProviderProfileEvidencePacket,
+  refs: ReadonlyArray<EvidenceArtifactRef>,
+): string[] => {
+  const required = readJson<IosProviderProfileEvidencePacket>(
+    DEFAULT_PROVIDER_PROFILE_EVIDENCE_PACKET,
+  ).evidence_rows
+  const byFixture = new Map(packet.evidence_rows.map((row) => [row.fixture_id, row]))
+  const issues = required.flatMap((fixture) => {
+    const row = byFixture.get(fixture.fixture_id)
+    return row?.profile_state === fixture.profile_state &&
+      row.expected_status === fixture.expected_status &&
+      row.expected_user_signal === fixture.expected_user_signal
+      ? []
+      : [`Missing or mismatched provider-profile fixture: ${fixture.fixture_id}.`]
+  })
+  if (
+    byFixture.size !== packet.evidence_rows.length ||
+    new Set(refs.map((ref) => ref.path)).size !== refs.length
+  ) {
+    issues.push("Provider-profile evidence reuses fixture identifiers or artifact paths.")
+  }
+  return issues
+}
+
 const makeChecks = (config: {
   readonly profileError: string | undefined
   readonly scannerFleetPacket: ScannerFleetEvidencePacket
@@ -406,6 +520,8 @@ const makeChecks = (config: {
   readonly providerProfileEvidencePacket: IosProviderProfileEvidencePacket
   readonly providerProfileArtifactIssues: ReadonlyArray<EvidenceArtifactIssue>
   readonly providerProfileArtifactRefs: ReadonlyArray<EvidenceArtifactRef>
+  readonly bindingIssues: ReadonlyArray<string>
+  readonly providerFixtureIssues: ReadonlyArray<string>
 }): ReadonlyArray<DeployedScannerReadinessCheck> => [
   {
     id: "verifier_profile_distribution",
@@ -420,19 +536,37 @@ const makeChecks = (config: {
   {
     id: "scanner_fleet_packet_contract",
     status: "passed",
-    summary: "Scanner fleet evidence packet satisfies the schema-backed contract.",
+    summary: "Scanner-fleet packet passed its reference validator.",
     detail: `${config.scannerFleetPacket.evidence_rows.length} rows cover ${config.scannerFleetPacket.fixture_matrix.length} required scanner outcomes.`,
+  },
+  {
+    id: "scanner_evidence_binding",
+    status: config.bindingIssues.length > 0 ? "warning" : "passed",
+    summary: config.bindingIssues.length > 0
+      ? "Scanner evidence bindings need correction."
+      : "Scanner evidence profile and build bindings are consistent.",
+    detail: config.bindingIssues.join(" ") ||
+      "Scanner build identifiers agree and the active profile is compared when its receipt is available.",
+  },
+  {
+    id: "provider_profile_fixture_coverage",
+    status: config.providerFixtureIssues.length > 0 ? "warning" : "passed",
+    summary: config.providerFixtureIssues.length > 0
+      ? "Provider-profile fixture coverage needs correction."
+      : "All required provider-profile outcomes have distinct evidence references.",
+    detail: config.providerFixtureIssues.join(" ") ||
+      "The packet covers the reference provider-profile fixture matrix.",
   },
   {
     id: "native_artifact_coverage",
     status: config.scannerArtifactIssues.length === 0 ? "passed" : "warning",
     summary:
       config.scannerArtifactIssues.length === 0
-        ? "Native scanner evidence artifacts are complete."
-        : "Native scanner evidence artifacts are still incomplete.",
+        ? "Scanner files pass packet content checks."
+        : "Scanner files are missing or failed packet content checks.",
     detail:
       config.scannerArtifactIssues.length === 0
-        ? `${config.scannerArtifactRefs.length} screenshots, history entries, and accessibility traces are present.`
+        ? `${config.scannerArtifactRefs.length} images and accessibility text files passed checks.`
         : `${config.scannerArtifactIssues.length} of ${config.scannerArtifactRefs.length} scanner evidence artifacts are missing or invalid.`,
   },
   {
@@ -441,11 +575,11 @@ const makeChecks = (config: {
       config.providerProfileArtifactIssues.length === 0 ? "passed" : "warning",
     summary:
       config.providerProfileArtifactIssues.length === 0
-        ? "Native provider-profile evidence artifacts are complete."
-        : "Native provider-profile evidence artifacts are still incomplete.",
+        ? "Provider-profile files pass packet content checks."
+        : "Provider-profile files are missing or failed packet content checks.",
     detail:
       config.providerProfileArtifactIssues.length === 0
-        ? `${config.providerProfileArtifactRefs.length} provider-profile screenshots and accessibility traces are present.`
+        ? `${config.providerProfileArtifactRefs.length} provider-profile images and accessibility text files passed checks.`
         : `${config.providerProfileArtifactIssues.length} of ${config.providerProfileArtifactRefs.length} provider-profile artifacts are missing or invalid across ${config.providerProfileEvidencePacket.evidence_rows.length} evidence rows.`,
   },
 ]
@@ -466,6 +600,8 @@ const makeNextActions = (config: {
   readonly status: DeployedScannerReadinessReport["status"]
   readonly scannerArtifactIssues: ReadonlyArray<EvidenceArtifactIssue>
   readonly providerProfileArtifactIssues: ReadonlyArray<EvidenceArtifactIssue>
+  readonly bindingIssues: ReadonlyArray<string>
+  readonly providerFixtureIssues: ReadonlyArray<string>
 }): ReadonlyArray<string> => {
   const { status } = config
   if (status === "ready_for_deployed_scanner_review") {
@@ -477,6 +613,12 @@ const makeNextActions = (config: {
 
   if (status === "native_evidence_incomplete") {
     const actions: string[] = []
+    if (config.bindingIssues.length > 0) {
+      actions.push("Use scanner-fleet evidence for the active verifier profile and pair it with provider-profile evidence from the same scanner build.")
+    }
+    if (config.providerFixtureIssues.length > 0) {
+      actions.push("Complete the required provider-profile outcomes with distinct artifacts for each fixture.")
+    }
 
     if (config.scannerArtifactIssues.length > 0) {
       actions.push(
@@ -520,6 +662,8 @@ const renderMarkdown = (report: DeployedScannerReadinessReport): string => `# De
 
 Status: \`${report.status}\`
 
+Physical capture: \`${report.physical_capture_status}\`
+
 Observed at: \`${report.observed_at}\`
 
 ## Verdict
@@ -543,6 +687,7 @@ ${report.checks.map(renderCheckRow).join("\n")}
 
 - Packet path: \`${report.scanner_fleet.packet_path}\`
 - Packet ID: \`${report.scanner_fleet.packet_id}\`
+- Captured scanner build: \`${report.scanner_fleet.captured_scanner_build}\`
 - Required fixtures: \`${report.scanner_fleet.required_fixtures}\`
 - Evidence rows: \`${report.scanner_fleet.evidence_rows}\`
 - Artifacts present: \`${report.scanner_fleet.present_artifacts}/${report.scanner_fleet.required_artifacts}\`
@@ -555,6 +700,7 @@ ${renderArtifactIssues(report.scanner_fleet.missing_or_invalid_artifacts)}
 
 - Packet path: \`${report.provider_profile_evidence.packet_path}\`
 - Packet ID: \`${report.provider_profile_evidence.packet_id}\`
+- Captured scanner build: \`${report.provider_profile_evidence.captured_scanner_build}\`
 - Evidence rows: \`${report.provider_profile_evidence.evidence_rows}\`
 - Artifacts present: \`${report.provider_profile_evidence.present_artifacts}/${report.provider_profile_evidence.required_artifacts}\`
 
@@ -592,10 +738,10 @@ ${report.review_notes.map((note) => `- ${note}`).join("\n")}
 
 const renderVerdict = (report: DeployedScannerReadinessReport): string => {
   if (report.status === "ready_for_deployed_scanner_review") {
-    return "The scanner profile and native evidence artifacts are complete enough for deployed-scanner review."
+    return "The verifier profile, packet bindings, and referenced files are ready for evidence review."
   }
   if (report.status === "native_evidence_incomplete") {
-    return "The scanner profile is usable, but native scanner or provider-profile evidence artifacts are still missing. Do not call the scanner fleet deployment-ready yet."
+    return "The verifier profile is active. Complete the native evidence checks before deployed-scanner review."
   }
   return "The verifier profile is not active or does not match local scanner policy. Resolve this before reviewing native scanner evidence."
 }

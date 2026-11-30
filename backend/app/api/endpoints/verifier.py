@@ -4,7 +4,7 @@ import logging
 import re
 from collections import deque
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from ipaddress import ip_address
@@ -87,8 +87,9 @@ from backend.app.services.narrowed_verifier_poc import (
     TrustContext,
 )
 from backend.app.services.payload_revalidation_poc import (
+    DestinationPolicySnapshot,
     PolicyResolution,
-    load_destination_policy_resolution,
+    load_destination_policy_snapshot,
     normalized_verified_domains,
 )
 from backend.app.services.scanner_trust_store import (
@@ -646,7 +647,10 @@ def _verdict_cache_key(
         if resolution is None
         else f"{resolution.source}:{resolution.name}:{resolution.digest}"
     )
-    material = "\n".join((request.model_dump_json(), token_part, policy_part))
+    # Earlier entries predate the shared policy snapshot.
+    material = "\n".join(
+        ("policy-snapshot-v1", request.model_dump_json(), token_part, policy_part)
+    )
     return f"{fingerprint}:{sha256(material.encode('utf-8')).hexdigest()[:32]}"
 
 
@@ -851,9 +855,6 @@ def _register_scanner_trust(
     issuer_state: IssuerVerificationStateInput,
     *,
     governance: GovernanceTrustProjection | None = None,
-    key_state: str = "active",
-    key_not_before: datetime | None = None,
-    key_not_after: datetime | None = None,
 ) -> None:
     """Publish an issuer and one of its signing keys to the scanner's trust store.
 
@@ -861,46 +862,29 @@ def _register_scanner_trust(
     fixture file is keyed) but stored under issuer_id (that is the scope it
     actually describes). Keeping both halves explicit is the point: an issuer
     with two keys must not carry two governance rows.
+
+    State and windows come only from issuer_state, through the direct verifier's
+    adapter. Validate all windows before writing either record, so registration
+    cannot silently widen a key window or partially publish malformed state.
     """
+    trust = _trust_context_from_state(
+        CertificateAuthorityRecord(
+            certificate_ref=certificate.certificate_ref,
+            issuer_name=certificate.issuer_name,
+            algorithm_id=certificate.algorithm_id,
+            public_key_pem=certificate.public_key_pem,
+        ),
+        issuer_state,
+    )
     resolved_governance = (
         governance
         if governance is not None
         else load_governance_projection(certificate.certificate_ref)
     )
-    issuer_id = certificate.issuer_name
-    _scanner_trust_store.put_issuer(
-        IssuerRecord(
-            issuer_id=issuer_id,
-            issuer_name=certificate.issuer_name,
-            root_id="root:qrtrust-demo",
-            status=_legacy_issuer_status(issuer_state),
-            issued_at=_bounded_trust_timestamp(
-                "issuer_record_issued_at",
-                issuer_state.issuer_record_issued_at,
-                default=_UNBOUNDED_PAST,
-            ),
-            expires_at=_optional_trust_timestamp(
-                "issuer_record_expires_at", issuer_state.issuer_record_expires_at
-            ),
-            verified_domains=dict(issuer_state.verified_domains),
-            allow_subdomains=issuer_state.allow_subdomains,
-        )
-    )
-    _scanner_trust_store.put_key(
-        KeyEntry(
-            key_ref=certificate.certificate_ref,
-            issuer_id=issuer_id,
-            algorithm_id=certificate.algorithm_id,
-            public_key_pem=certificate.public_key_pem,
-            state=issuer_state.key_state or key_state,
-            not_before=key_not_before or _UNBOUNDED_PAST,
-            not_after=key_not_after,
-            revocation_reason=issuer_state.key_revocation_reason
-            or issuer_state.certificate_revocation_reason,
-        )
-    )
+    _scanner_trust_store.put_issuer(replace(trust.issuer, root_id="root:qrtrust-demo"))
+    _scanner_trust_store.put_key(trust.key)
     if resolved_governance is not None:
-        _scanner_trust_store.set_governance(issuer_id, resolved_governance)
+        _scanner_trust_store.set_governance(trust.issuer.issuer_id, resolved_governance)
 
 
 def _scanner_record_for(key_ref: str) -> ScannerTrustRecord | None:
@@ -950,7 +934,17 @@ def _unregister_scanner_trust(key_ref: str) -> None:
 
 
 def _parsed_http_url(value: str) -> ParseResult | None:
-    parsed = urlparse(value)
+    # urllib may strip controls or raise on brackets/ports. Recognition must
+    # neither silently repair a malformed target nor escape the scan handler.
+    if any(ord(char) <= 32 or ord(char) == 127 for char in value):
+        return None
+    try:
+        parsed = urlparse(value)
+        if not parsed.hostname:
+            return None
+        _ = parsed.port
+    except ValueError:
+        return None
     if parsed.scheme.lower() not in {"http", "https"}:
         return None
     return parsed
@@ -1332,8 +1326,11 @@ def _scanner_ux_for_response(
         score += 35
         reason_codes.append("issuer_unknown")
     elif response.decision_state == "unverified":
-        score += 30
-        reason_codes.append("plain_url" if response.open_allowed else "unreadable_payload")
+        score += 35 if response.issuer.status == "unknown" else 30
+        reason_codes.append(
+            "issuer_unknown" if response.issuer.status == "unknown"
+            else "plain_url" if response.open_allowed else "unreadable_payload"
+        )
     elif response.decision_state == "unknown":
         # Missing decision-grade evidence is fail-closed. Keep the reason tied
         # to the evidence family: redirect observation and durable trust-state
@@ -1357,7 +1354,12 @@ def _scanner_ux_for_response(
 
     match response.verifier_stage:
         case "payload_revalidation":
-            reason_codes.append("destination_mismatch")
+            destination = response.residual_vector.get("destination_policy")
+            reason_codes.append(
+                "destination_policy_unavailable"
+                if destination is not None and destination.cause == "policy-unavailable"
+                else "destination_mismatch"
+            )
         case "redirect_policy":
             reason_codes.append(
                 "redirect_unobserved"
@@ -1518,11 +1520,24 @@ def _unverified_scanner_decision(
         else reason
     )
     vector = _unverified_residual_vector(cause)
+    # This existing local demo appraisal is independent of issuer acceptance.
+    # Never use its issuer-labelled decision_state to promote an unsigned URL.
+    runtime = evaluate_runtime_safety(trimmed_payload) if has_url_destination else None
+    if runtime is not None:
+        tier = _RUNTIME_SAFETY_RESIDUAL_TIERS.get(runtime.state, runtime.state)
+        vector["runtime_safety"] = _entry(
+            tier, None if tier == "pass" else _RUNTIME_SAFETY_RESIDUAL_CAUSES.get(runtime.state),
+        )
     _, decision = _apply_trust_residual_gate("unverified", vector)
+    is_blocked = decision.primary_state == "blocked" or (runtime is not None and not runtime.open_allowed)
+    decision_state = "blocked" if is_blocked else "unverified"
+    open_allowed = has_url_destination and not is_blocked
+    if is_blocked:
+        primary = "Do not open this destination. " + (runtime.reason if runtime else reason)
     entries, model = _residual_payload(vector, decision, extra_reason_codes=extra_reason_codes)
     return ScannerDecisionResponse(
-        decision_state="unverified",
-        open_allowed=has_url_destination,
+        decision_state=decision_state,
+        open_allowed=open_allowed,
         residual_vector=entries,
         model_decision=model,
         primary_message=primary,
@@ -1534,60 +1549,38 @@ def _unverified_scanner_decision(
         signals=[
             ScannerDecisionSignal(layer="issuer_legitimacy", state="none", message="No signed trust path was found."),
             ScannerDecisionSignal(layer="destination_binding", state="unverified", message=destination_message),
-            ScannerDecisionSignal(layer="runtime_safety", state="not_evaluated", message="Runtime safety is not evaluated without a trust path."),
-            ScannerDecisionSignal(layer="scanner_decision", state="caution" if has_url_destination else "blocked"),
+            ScannerDecisionSignal(layer="runtime_safety", state=runtime.state if runtime else "not_evaluated", message=runtime.reason if runtime else "No supported navigation target is available for runtime appraisal."),
+            ScannerDecisionSignal(layer="scanner_decision", state="caution" if open_allowed else "blocked"),
         ],
-        actions=_scanner_actions(decision_state="unverified", open_allowed=has_url_destination),
-        verifier_stage="qr_decode",
-        verifier_reason=verifier_reason,
+        actions=_scanner_actions(decision_state=decision_state, open_allowed=open_allowed),
+        verifier_stage="runtime_safety" if is_blocked else "qr_decode",
+        verifier_reason=runtime.reason if is_blocked and runtime else verifier_reason,
         request_id=request_id,
     )
 
 
-def _signed_unknown_issuer_decision(
+def _unverifiable_issuer_decision(
     envelope: SignedQRCodeEnvelope,
     *,
     request_id: str | None,
 ) -> ScannerDecisionResponse:
     destination = envelope.claims.payload
-    # The envelope parsed, but this verifier holds no issuer state for its
-    # certificate reference, so only R_I carries evidence. No cause from the
-    # closed vocabulary describes an unenrolled issuer; the tier is the claim.
-    vector = _unverified_residual_vector(cause=None)
-    vector["issuer_chain"] = _entry("unaccepted-issuer")
-    _, decision = _apply_trust_residual_gate("signed_unknown_issuer", vector)
-    entries, model = _residual_payload(vector, decision)
-    return ScannerDecisionResponse(
-        decision_state="signed_unknown_issuer",
-        open_allowed=_looks_like_url(destination),
-        residual_vector=entries,
-        model_decision=model,
-        primary_message=(
-            "The QR uses the signed-envelope format, but this verifier has no registered issuer state "
-            "for its certificate reference."
-        ),
-        issuer=ScannerDecisionIssuer(
-            name=None,
-            tier=None,
-            status="unknown",
-        ),
-        destination=_scanner_destination(destination, binding="unknown"),
-        signals=[
-            ScannerDecisionSignal(
-                layer="issuer_legitimacy",
-                state="unknown",
-                message=f"No trust record for {envelope.claims.certificate_ref}.",
-            ),
-            ScannerDecisionSignal(layer="destination_binding", state="unknown", message="Destination policy was not available."),
-            ScannerDecisionSignal(layer="runtime_safety", state="not_evaluated"),
-            ScannerDecisionSignal(layer="scanner_decision", state="caution"),
-        ],
-        actions=_scanner_actions(decision_state="signed_unknown_issuer", open_allowed=_looks_like_url(destination)),
-        verifier_stage="issuer_lookup",
-        verifier_reason="Signed envelope issuer is not enrolled in this verifier instance",
-        request_id=request_id,
-        envelope_id=compute_envelope_id(envelope.claims, envelope.signature),
+    # Shape alone is not signature validity. D2 requires a verified signature;
+    # absence of a local key is unavailable appraisal, not an unaccepted root.
+    response = _unverified_scanner_decision(
+        destination, reason="No local verification key", request_id=request_id,
+        cause="unknown-issuer", extra_reason_codes=("signature-not-verified",),
     )
+    response.issuer = ScannerDecisionIssuer(status="unknown")
+    response.destination = _scanner_destination(destination, binding="unknown")
+    response.envelope_id = compute_envelope_id(envelope.claims, envelope.signature)
+    if response.decision_state != "blocked":
+        response.primary_message = "The envelope signature could not be verified because no local issuer key is available."
+        response.verifier_stage = "issuer_lookup"
+        response.verifier_reason = "No local key; signature validity and issuer authorization are unverified"
+    response.signals[0] = ScannerDecisionSignal(layer="issuer_legitimacy", state="unknown", message="No local verification key; signature has not been verified.")
+    response.signals[1] = ScannerDecisionSignal(layer="destination_binding", state="unknown", message="Destination policy was not available.")
+    return response
 
 
 def _scanned_envelope_fingerprint(qr_payload: str) -> str | None:
@@ -1821,10 +1814,10 @@ async def _build_verifier_status_response(
     )
 
 
-def _scanner_binding_for_stage(stage: str, allowed: bool) -> str:
-    if allowed:
+def _scanner_binding_for_result(result: NarrowedVerifierResponse) -> str:
+    if result.allowed:
         return "bound"
-    if stage == "payload_revalidation":
+    if result.stage == "payload_revalidation" and result.cause != "policy-unavailable":
         return "mismatch"
     return "not_evaluated"
 
@@ -1873,6 +1866,8 @@ def _scanner_primary_message(
         return "Verified signed QR. This destination is still approved by the issuer."
     match result.stage:
         case "payload_revalidation":
+            if result.cause == "policy-unavailable":
+                return "Destination authorization is unavailable. Do not open this destination until it can be verified."
             return "Destination mismatch. The signed QR no longer points to an issuer-approved destination."
         case "time_window":
             return "Expired or not-yet-valid QR. The scanner stopped before destination evaluation."
@@ -2120,11 +2115,27 @@ def _artifact_payload_mismatch_decision(
 def _scanner_signals_for_result(
     result: NarrowedVerifierResponse,
     *,
-    record: ScannerTrustRecord,
+    record: ScannerTrustRecord | None,
     redirect_verdict: RedirectPolicyVerdict | None = None,
     runtime_verdict: RuntimeSafetyVerdict | None = None,
     artifact_analysis: QRArtifactAnalysis | None = None,
 ) -> list[ScannerDecisionSignal]:
+    if not result.allowed and result.cause == "trust-state-unavailable":
+        return _with_artifact_signal([
+            ScannerDecisionSignal(
+                layer="issuer_legitimacy",
+                state="unknown",
+                message=(
+                    "The verifier cannot confirm issuer and key status because "
+                    "durable trust state is unavailable."
+                ),
+            ),
+            ScannerDecisionSignal(layer="destination_binding", state="not_evaluated"),
+            ScannerDecisionSignal(layer="runtime_safety", state="not_evaluated"),
+            ScannerDecisionSignal(layer="scanner_decision", state="blocked"),
+        ], artifact_analysis)
+    if record is None:
+        raise ValueError("A trust record is required outside a projection outage")
     if result.allowed:
         if (
             redirect_verdict
@@ -2208,20 +2219,6 @@ def _scanner_signals_for_result(
             ScannerDecisionSignal(layer="runtime_safety", state="clean", message=runtime_message),
             ScannerDecisionSignal(layer="scanner_decision", state="verified_issuer"),
         ], artifact_analysis)
-    if result.cause == "trust-state-unavailable":
-        return _with_artifact_signal([
-            ScannerDecisionSignal(
-                layer="issuer_legitimacy",
-                state="unknown",
-                message=(
-                    "The verifier cannot confirm issuer and key status because "
-                    "durable trust state is unavailable."
-                ),
-            ),
-            ScannerDecisionSignal(layer="destination_binding", state="not_evaluated"),
-            ScannerDecisionSignal(layer="runtime_safety", state="not_evaluated"),
-            ScannerDecisionSignal(layer="scanner_decision", state="blocked"),
-        ], artifact_analysis)
     if result.stage == "payload_revalidation":
         return _with_artifact_signal([
             ScannerDecisionSignal(
@@ -2229,7 +2226,11 @@ def _scanner_signals_for_result(
                 state="recognized",
                 message=_scanner_issuer_legitimacy_message(record),
             ),
-            ScannerDecisionSignal(layer="destination_binding", state="mismatch", message=result.reason),
+            ScannerDecisionSignal(
+                layer="destination_binding",
+                state=_scanner_binding_for_result(result),
+                message=result.reason,
+            ),
             ScannerDecisionSignal(layer="runtime_safety", state="not_opened", message="The destination is blocked before opening."),
             ScannerDecisionSignal(layer="scanner_decision", state="blocked"),
         ], artifact_analysis)
@@ -2373,7 +2374,8 @@ def _residual_vector_for_result(
     }
     if not result.allowed and result.stage in _FAILED_STAGE_RESIDUALS:
         family, tier = _FAILED_STAGE_RESIDUALS[result.stage]
-        residuals[family] = _entry(tier, _stage_cause(result))
+        cause = _stage_cause(result)
+        residuals[family] = _entry("unavailable" if cause == "policy-unavailable" else tier, cause)
     if redirect_verdict is not None and redirect_verdict.is_redirect_flow:
         if redirect_verdict.state == "unknown":
             residuals["redirect_flow"] = _entry(
@@ -2476,14 +2478,20 @@ def _residual_payload(
 def _scanner_decision_from_result(
     envelope: SignedQRCodeEnvelope,
     result: NarrowedVerifierResponse,
-    record: ScannerTrustRecord,
+    record: ScannerTrustRecord | None,
     *,
     request_id: str | None,
     artifact_analysis: QRArtifactAnalysis | None = None,
     envelope_id: str | None = None,
+    policy_snapshot: DestinationPolicySnapshot | None = None,
 ) -> ScannerDecisionResponse:
+    if record is None and (result.allowed or result.cause != "trust-state-unavailable"):
+        raise ValueError("A trust record is required outside a projection outage")
+    governance = record.governance if record is not None else None
     redirect_verdict = (
-        evaluate_unobserved_redirect_policy(envelope.claims.payload)
+        evaluate_unobserved_redirect_policy(
+            envelope.claims.payload, policy_snapshot=policy_snapshot
+        )
         if result.allowed
         else None
     )
@@ -2501,7 +2509,7 @@ def _scanner_decision_from_result(
     open_allowed = result.allowed
     verifier_stage = result.stage
     verifier_reason = result.reason
-    destination_binding = _scanner_binding_for_stage(result.stage, result.allowed)
+    destination_binding = _scanner_binding_for_result(result)
     if redirect_verdict and redirect_verdict.is_redirect_flow:
         if redirect_verdict.state == "unknown":
             decision_state = "unknown"
@@ -2568,8 +2576,8 @@ def _scanner_decision_from_result(
         model_decision=model,
         primary_message=primary_message,
         issuer=ScannerDecisionIssuer(
-            name=record.certificate.issuer_name,
-            tier=record.governance.assurance_tier if record.governance else "demo",
+            name=record.certificate.issuer_name if record is not None else None,
+            tier=governance.assurance_tier if governance else "demo" if record is not None else None,
             status=issuer_status,
         ),
         destination=_scanner_destination(
@@ -2580,7 +2588,7 @@ def _scanner_decision_from_result(
             redirect_hops=redirect_verdict.hop_count if redirect_verdict else None,
             redirect_policy=redirect_verdict.policy_label if redirect_verdict else None,
         ),
-        governance=_scanner_governance_response(record.governance),
+        governance=_scanner_governance_response(governance),
         signals=_scanner_signals_for_result(
             result,
             record=record,
@@ -2644,14 +2652,24 @@ async def _run_scanner_decision(
             extra_reason_codes=extra_reason_codes,
         )
 
-    # Ensure the projection is fresh before resolving the record from it:
-    # _run_narrowed_verifier repeats this call (cheaply reused when nothing
-    # changed), but resolving the record first would let a scan judge an
-    # issuer against a store that governance has already moved past.
-    await _ensure_trust_projection()
+    # Hydrate before resolving the record, then carry this request's gate result
+    # through verification. A second check would both repeat the probe and risk
+    # losing an unavailable result after the record was already resolved.
+    projection_state = await _ensure_trust_projection()
+    if projection_state == "unavailable":
+        # A cold or stale store must not turn an outage into an ordinary
+        # unknown-issuer URL that can be opened. No record is trusted here.
+        return _scanner_decision_from_result(
+            envelope,
+            _trust_state_unavailable_result(),
+            None,
+            request_id=request_id,
+            artifact_analysis=artifact_analysis,
+            envelope_id=compute_envelope_id(envelope.claims, envelope.signature),
+        )
     record = _scanner_record_for(envelope.claims.certificate_ref)
     if record is None:
-        return _signed_unknown_issuer_decision(envelope, request_id=request_id)
+        return _unverifiable_issuer_decision(envelope, request_id=request_id)
 
     governance_cache_decision = _governance_cache_blocking_decision(
         envelope,
@@ -2661,6 +2679,7 @@ async def _run_scanner_decision(
     if governance_cache_decision is not None:
         return governance_cache_decision
 
+    policy_snapshot = load_destination_policy_snapshot()
     result = await _run_scanned_verifier(
         ScannedVerifierRequest(
             qr_payload=qr_payload,
@@ -2670,6 +2689,8 @@ async def _run_scanner_decision(
         # The decision endpoint records the cached hit itself, with the colour
         # the user actually saw.
         count_cache_hit=False,
+        projection_state=projection_state,
+        policy_snapshot=policy_snapshot,
     )
     return _scanner_decision_from_result(
         envelope,
@@ -2678,6 +2699,7 @@ async def _run_scanner_decision(
         request_id=request_id,
         artifact_analysis=artifact_analysis,
         envelope_id=compute_envelope_id(envelope.claims, envelope.signature),
+        policy_snapshot=policy_snapshot,
     )
 
 
@@ -2767,25 +2789,34 @@ def _trust_context_from_state(
     return TrustContext(key=key, issuer=issuer, skew_seconds=config.VERIFIER_CLOCK_SKEW_SECONDS)
 
 
+def _trust_state_unavailable_result() -> NarrowedVerifierResponse:
+    return NarrowedVerifierResponse(
+        allowed=False,
+        stage="key_status",
+        reason=(
+            "trust state unavailable: the verifier cannot confirm "
+            "issuer and key status"
+        ),
+        canonical_claims_sha256=None,
+        matched_rule=None,
+        cause="trust-state-unavailable",
+    )
+
+
 async def _run_narrowed_verifier(
     request: NarrowedVerifierRequest,
     *,
     count_cache_hit: bool = True,
+    projection_state: str | None = None,
+    policy_snapshot: DestinationPolicySnapshot | None = None,
 ) -> NarrowedVerifierResponse:
-    projection_state = await _ensure_trust_projection()
+    # Only the internal scanner path supplies a result already obtained before
+    # record resolution. Direct verifier routes still perform their own gate;
+    # this argument is not part of any HTTP request schema.
+    if projection_state is None:
+        projection_state = await _ensure_trust_projection()
     if projection_state == "unavailable":
-        cause = "trust-state-unavailable"
-        return NarrowedVerifierResponse(
-            allowed=False,
-            stage="key_status",
-            reason=(
-                "trust state unavailable: the verifier cannot confirm "
-                "issuer and key status"
-            ),
-            canonical_claims_sha256=None,
-            matched_rule=None,
-            cause=cause,
-        )
+        return _trust_state_unavailable_result()
 
     try:
         claims = parse_claims_mapping(request.envelope.claims.model_dump())
@@ -2804,6 +2835,8 @@ async def _run_narrowed_verifier(
         public_key_pem=request.certificate.public_key_pem,
     )
     trust = _trust_context_from_state(certificate, request.issuer_state)
+    if policy_snapshot is None:
+        policy_snapshot = load_destination_policy_snapshot()
 
     # Every presented code is budgeted, and the subject is the envelope
     # itself: a tampered signature is a different envelope with its own
@@ -2813,14 +2846,17 @@ async def _run_narrowed_verifier(
     )
     cache_key: str | None = None
     cache_ttl = _verdict_cache_ttl_seconds(claims.expires_at)
-    if cache_ttl > 0:
+    # A read failure has no content identity. Recheck it on the next scan.
+    if cache_ttl > 0 and (
+        policy_snapshot.failure is None or policy_snapshot.resolution is not None
+    ):
         # Cache first: a crowd scanning one poster gets the verdict computed
         # moments ago without a signature check, a budget spend, or a row.
         cache_key = _verdict_cache_key(
             request,
             fingerprint,
             token=_trust_projection_manager.token,
-            resolution=load_destination_policy_resolution(),
+            resolution=policy_snapshot.resolution,
         )
         cached = await _verdict_cache.get(cache_key)
         if cached is not None:
@@ -2846,7 +2882,9 @@ async def _run_narrowed_verifier(
         detail="Rate limit exceeded for this QR code",
     )
 
-    result = await _verifier.verify_presented_code(envelope, certificate, trust)
+    result = await _verifier.verify_presented_code(
+        envelope, certificate, trust, policy_snapshot=policy_snapshot
+    )
 
     if result.stage != "signed_schema":
         # After the signature check: only genuinely signed codes spend the
@@ -2898,6 +2936,8 @@ async def _run_scanned_verifier(
     request: ScannedVerifierRequest,
     *,
     count_cache_hit: bool = True,
+    projection_state: str | None = None,
+    policy_snapshot: DestinationPolicySnapshot | None = None,
 ) -> NarrowedVerifierResponse:
     try:
         envelope = decode_envelope_from_qr_payload(request.qr_payload)
@@ -2913,7 +2953,12 @@ async def _run_scanned_verifier(
         certificate=request.certificate,
         issuer_state=request.issuer_state,
     )
-    return await _run_narrowed_verifier(translated_request, count_cache_hit=count_cache_hit)
+    return await _run_narrowed_verifier(
+        translated_request,
+        count_cache_hit=count_cache_hit,
+        projection_state=projection_state,
+        policy_snapshot=policy_snapshot,
+    )
 
 
 @router.post("/demo-materials", response_model=DemoMaterialsResponse)

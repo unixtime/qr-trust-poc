@@ -9,7 +9,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import pytest
 import qrcode
@@ -280,6 +280,24 @@ def test_management_key_can_read_operator_evidence_when_auth_enabled(
             ),
         )
 
+    async def _fake_scanner_decision_status() -> ScannerDecisionOperatorStatusResponse:
+        return ScannerDecisionOperatorStatusResponse(
+            status="healthy",
+            persistence_state="observable",
+            summary="Fake scanner-decision evidence for the authorization test.",
+            database_configured=True,
+            database_dsn_label="127.0.0.1:5432/qr_trust_poc",
+        )
+
+    async def _fake_runtime_observation_status() -> RuntimeSafetyObservationOperatorStatusResponse:
+        return RuntimeSafetyObservationOperatorStatusResponse(
+            status="healthy",
+            observation_state="observable",
+            summary="Fake runtime-observation evidence for the authorization test.",
+            database_configured=True,
+            database_dsn_label="127.0.0.1:5432/qr_trust_poc",
+        )
+
     class FakeAsyncpg:
         connect = staticmethod(_fake_connect)
 
@@ -290,6 +308,14 @@ def test_management_key_can_read_operator_evidence_when_auth_enabled(
         "postgresql://user:pass@db/qr",
     )
     monkeypatch.setattr(verifier_endpoint, "asyncpg", FakeAsyncpg, raising=False)
+    # This test qualifies access to operator evidence, not database loaders.
+    # Mock every loader: a configured fake DSN must never become live I/O.
+    monkeypatch.setattr(
+        verifier_endpoint, "load_scanner_decision_operator_status", _fake_scanner_decision_status,
+    )
+    monkeypatch.setattr(
+        verifier_endpoint, "load_runtime_observation_operator_status", _fake_runtime_observation_status,
+    )
     monkeypatch.setattr(
         verifier_endpoint,
         "load_network_outbox_operator_status",
@@ -305,6 +331,11 @@ def test_management_key_can_read_operator_evidence_when_auth_enabled(
     payload = response.json()
     assert payload["network_outbox"]["status"] == "healthy"
     assert payload["network_outbox"]["database_dsn_label"] == "127.0.0.1:5432/qr_trust_poc"
+
+    for section in ("scanner_decisions", "runtime_observations"):
+        assert payload[section]["status"] == "healthy"
+        assert payload[section]["database_dsn_label"] == "127.0.0.1:5432/qr_trust_poc"
+        assert payload[section]["error"] is None
 
 
 def test_verifier_status_reports_network_outbox_posture(
@@ -822,7 +853,7 @@ def test_scanner_decision_api_flags_unregistered_demo_qr(client: TestClient) -> 
     )
     assert result.status_code == 200
     payload = result.json()
-    assert payload["decision_state"] == "signed_unknown_issuer"
+    assert payload["decision_state"] == "unverified"
     assert payload["issuer"]["status"] == "unknown"
     assert payload["verifier_stage"] == "issuer_lookup"
     assert payload["scanner_ux"]["risk_level"] == "amber"
@@ -1620,26 +1651,43 @@ def test_scanner_decision_ignores_client_bad_host_hints_for_verified_destination
     assert payload["contract"]["trust_path"]["runtime_safety"]["status"] == "clean"
 
 
-def test_scanner_decision_api_blocks_verified_destination_runtime_block(client: TestClient) -> None:
-    demo_response = client.post(
-        "/verifier/demo-materials",
-        json={
-            "payload": "https://acme.example/pay?runtime=blocked",
-        },
-    )
-    assert demo_response.status_code == 200
+@pytest.mark.parametrize("signed", (True, False), ids=("signed", "unsigned"))
+@pytest.mark.parametrize(
+    ("markers", "runtime_state", "tier", "cause"),
+    [
+        ([("runtime", "blocked")], "blocked", "block", "verdict-block"),
+        ([("runtime", "clean"), ("runtime", "blocked")], "blocked", "block", "verdict-block"),
+        ([("runtime", "warning"), ("safety", "expired")], "expired", "stale", "verdict-expired"),
+    ],
+)
+def test_scanner_decision_api_withholds_navigation_for_runtime_blocks(
+    client: TestClient,
+    signed: bool,
+    markers: list[tuple[str, str]],
+    runtime_state: str,
+    tier: str,
+    cause: str,
+) -> None:
+    qr_payload = f"https://acme.example/pay?{urlencode(markers)}"
+    if signed:
+        demo_response = client.post("/verifier/demo-materials", json={"payload": qr_payload})
+        assert demo_response.status_code == 200
+        qr_payload = demo_response.json()["qr_payload"]
 
-    result = client.post("/scanner/decisions", json={"qr_payload": demo_response.json()["qr_payload"]})
+    result = client.post("/scanner/decisions", json={"qr_payload": qr_payload})
 
     assert result.status_code == 200
     payload = result.json()
     assert payload["decision_state"] == "blocked"
     assert payload["open_allowed"] is False
     assert payload["verifier_stage"] == "runtime_safety"
-    assert payload["destination"]["binding"] == "bound"
+    assert payload["destination"]["binding"] == ("bound" if signed else "unverified")
+    assert payload["issuer"]["status"] == ("recognized" if signed else "none")
     assert payload["signals"][2]["layer"] == "runtime_safety"
-    assert payload["signals"][2]["state"] == "blocked"
+    assert payload["signals"][2]["state"] == runtime_state
     assert payload["signals"][3]["state"] == "blocked"
+    assert payload["residual_vector"]["runtime_safety"] == {"tier": tier, "cause": cause}
+    assert [action["id"] for action in payload["actions"]] == ["dismiss", "copy_destination"]
 
 
 def test_scanner_decision_api_blocks_direct_destination_path_mismatch(
@@ -2726,7 +2774,7 @@ def test_scanner_decision_reports_envelope_id_for_unregistered_signed_envelope(c
     )
     assert result.status_code == 200
     payload = result.json()
-    assert payload["decision_state"] == "signed_unknown_issuer"
+    assert payload["decision_state"] == "unverified"
     assert re.fullmatch(r"[0-9a-f]{64}", payload["envelope_id"])
 
 
@@ -3192,10 +3240,10 @@ def test_scanner_record_round_trips_the_issuer_state_the_rules_need() -> None:
             allow_subdomains=True,
             certificate_active=True,
             certificate_revoked=False,
+            key_state="retired",
+            key_not_before=(now - timedelta(days=5)).isoformat(),
+            key_not_after=(now - timedelta(days=1)).isoformat(),
         ),
-        key_state="retired",
-        key_not_before=now - timedelta(days=5),
-        key_not_after=now - timedelta(days=1),
     )
 
     record = verifier_endpoint._scanner_record_for("cert:acme-demo:2026-01")
@@ -3204,8 +3252,8 @@ def test_scanner_record_round_trips_the_issuer_state_the_rules_need() -> None:
     assert record.issuer_state.verified_domains == {"acme.example": None}
     assert record.issuer_state.allow_subdomains is True
     assert record.issuer_state.key_state == "retired"
-    assert record.issuer_state.key_not_before is not None
-    assert record.issuer_state.key_not_after is not None
+    assert record.issuer_state.key_not_before == (now - timedelta(days=5)).isoformat()
+    assert record.issuer_state.key_not_after == (now - timedelta(days=1)).isoformat()
 
 
 def test_unregister_scanner_trust_removes_only_that_key() -> None:

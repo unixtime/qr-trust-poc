@@ -1,13 +1,13 @@
 """
-Independent encoding of the paper's formal decision table (D0-D15).
+Separate author-internal encoding of the paper's formal decision table (D0-D15).
 
 This module is transcribed directly from the manuscript's Formal Decision
 Table (rules D0-D15) and the ordered rule classes of the precedence function
 S = Delta(R, P). It deliberately imports nothing from
 backend.app.services.trust_residuals_decision: the evaluation harness compares
-decide() against this second, independently authored encoding, so "37/37"
-means conformance to the paper's table rather than agreement of the
-implementation with corpus labels derived from it. Keep it that way — an
+decide() against this separate encoding. Agreement reduces direct label
+circularity but does not prove the interpretation correct or establish an
+independent implementation. Keep the encodings separate — an
 import from the decision module would collapse the two encodings back into
 one and silently restore the circularity this module exists to remove.
 
@@ -44,7 +44,7 @@ FORMAL_PRIMARY_STATES: frozenset[str] = frozenset(
 FORMAL_CAPTURE_OUTCOMES: frozenset[str] = frozenset({"unreadable"})
 
 # Residual families in the paper's vector order [R_I, R_D, R_R, R_S, R_F, R_A],
-# with the modeled tier vocabulary of each family's residual definition.
+# with the historical v1 sweep vocabulary, retained to reproduce frozen results.
 FORMAL_TIERS: dict[str, tuple[str, ...]] = {
     "issuer_chain": (
         "pass",
@@ -62,6 +62,15 @@ FORMAL_TIERS: dict[str, tuple[str, ...]] = {
 }
 
 FORMAL_FAMILIES: tuple[str, ...] = tuple(FORMAL_TIERS)
+
+# Posted -00 Table 1 also declares unavailable for R_D and R_R. The additive
+# exact-output v2 sweep covers the complete declared vocabulary without
+# retroactively changing the v1 result artifact's historical 6,912-vector grid.
+FORMAL_VALID_TIERS: dict[str, tuple[str, ...]] = {
+    **FORMAL_TIERS,
+    "destination_policy": (*FORMAL_TIERS["destination_policy"], "unavailable"),
+    "redirect_flow": (*FORMAL_TIERS["redirect_flow"], "unavailable"),
+}
 
 # D4's positive-eligibility predicate, per family: the tiers a family may
 # occupy while the vector still reaches a state that asserts issuer
@@ -123,7 +132,7 @@ def formal_table_decision(
     if set(residuals) != set(FORMAL_FAMILIES):
         raise ValueError(f"residual vector families {sorted(residuals)} do not match the model")
     for family, tier in residuals.items():
-        if tier not in FORMAL_TIERS[family]:
+        if tier not in FORMAL_VALID_TIERS[family]:
             raise ValueError(f"unmodeled tier {tier!r} for family {family!r}")
     mandatory = frozenset(mandatory_residuals)
     if not mandatory <= set(FORMAL_FAMILIES):

@@ -7,7 +7,9 @@ services:
       POSTGRES_PASSWORD: qr_dev_password
       POSTGRES_DB: qr_db
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U qr_admin -d qr_db"]
+      # The initialization server accepts local socket connections before
+      # PostgreSQL is ready for connections from the verifier containers.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "qr_admin", "-d", "qr_db"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -68,25 +70,35 @@ services:
       VERIFIER_TLS_ENABLED: ${VERIFIER_TLS_ENABLED:-false}
       VERIFIER_TLS_CERT_FILE: ${VERIFIER_TLS_CERT_FILE:-/app/local/https/verifier-lab.pem}
       VERIFIER_TLS_KEY_FILE: ${VERIFIER_TLS_KEY_FILE:-/app/local/https/verifier-lab-key.pem}
+      WORKBENCH_TLS_HEALTH_CA_FILE: ${WORKBENCH_TLS_HEALTH_CA_FILE-/app/local/https/mkcert-rootCA.pem}
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
     command: >
       sh -lc "/app/backend/.venv/bin/alembic upgrade head &&
       if [ \"$${VERIFIER_TLS_ENABLED}\" = \"true\" ]; then
-        /app/backend/.venv/bin/uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --ssl-certfile \"$${VERIFIER_TLS_CERT_FILE}\" --ssl-keyfile \"$${VERIFIER_TLS_KEY_FILE}\";
+        exec /app/backend/.venv/bin/uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --ssl-certfile \"$${VERIFIER_TLS_CERT_FILE}\" --ssl-keyfile \"$${VERIFIER_TLS_KEY_FILE}\";
       else
-        /app/backend/.venv/bin/uvicorn backend.app.main:app --host 0.0.0.0 --port 8000;
+        exec /app/backend/.venv/bin/uvicorn backend.app.main:app --host 0.0.0.0 --port 8000;
       fi"
-    healthcheck:
+    healthcheck: &verifier-healthcheck
       test:
         - CMD
         - /app/backend/.venv/bin/python
         - -c
         - |
-          import os, socket, urllib.request
+          import http.client, os, ssl
           if os.environ.get("VERIFIER_TLS_ENABLED") == "true":
-              socket.create_connection(("127.0.0.1", 8000), timeout=5).close()
+              ca_file = os.environ.get("WORKBENCH_TLS_HEALTH_CA_FILE") or None
+              context = ssl.create_default_context(cafile=ca_file)
+              connection = http.client.HTTPSConnection("127.0.0.1", 8000, timeout=5, context=context)
           else:
-              urllib.request.urlopen("http://127.0.0.1:8000/verifier/status", timeout=5)
+              connection = http.client.HTTPConnection("127.0.0.1", 8000, timeout=5)
+          try:
+              connection.request("GET", "/verifier/status")
+              status = connection.getresponse().status
+              if not 200 <= status < 300:
+                  raise SystemExit(f"Verifier health check returned HTTP {status}")
+          finally:
+              connection.close()
       interval: 5s
       timeout: 10s
       retries: 30
@@ -131,29 +143,16 @@ services:
       VERIFIER_TLS_ENABLED: ${VERIFIER_TLS_ENABLED:-false}
       VERIFIER_TLS_CERT_FILE: ${VERIFIER_TLS_CERT_FILE:-/app/local/https/verifier-lab.pem}
       VERIFIER_TLS_KEY_FILE: ${VERIFIER_TLS_KEY_FILE:-/app/local/https/verifier-lab-key.pem}
+      WORKBENCH_TLS_HEALTH_CA_FILE: ${WORKBENCH_TLS_HEALTH_CA_FILE-/app/local/https/mkcert-rootCA.pem}
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
     command: >
       sh -lc "/app/backend/.venv/bin/alembic upgrade head &&
       if [ \"$${VERIFIER_TLS_ENABLED}\" = \"true\" ]; then
-        /app/backend/.venv/bin/uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --ssl-certfile \"$${VERIFIER_TLS_CERT_FILE}\" --ssl-keyfile \"$${VERIFIER_TLS_KEY_FILE}\";
+        exec /app/backend/.venv/bin/uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --ssl-certfile \"$${VERIFIER_TLS_CERT_FILE}\" --ssl-keyfile \"$${VERIFIER_TLS_KEY_FILE}\";
       else
-        /app/backend/.venv/bin/uvicorn backend.app.main:app --host 0.0.0.0 --port 8000;
+        exec /app/backend/.venv/bin/uvicorn backend.app.main:app --host 0.0.0.0 --port 8000;
       fi"
-    healthcheck:
-      test:
-        - CMD
-        - /app/backend/.venv/bin/python
-        - -c
-        - |
-          import os, socket, urllib.request
-          if os.environ.get("VERIFIER_TLS_ENABLED") == "true":
-              socket.create_connection(("127.0.0.1", 8000), timeout=5).close()
-          else:
-              urllib.request.urlopen("http://127.0.0.1:8000/verifier/status", timeout=5)
-      interval: 5s
-      timeout: 10s
-      retries: 30
-      start_period: 60s
+    healthcheck: *verifier-healthcheck
     ports:
       - "${SECONDARY_API_PUBLISH_HOST:-127.0.0.1}:${SECONDARY_API_PUBLISH_PORT:-8001}:8000"
     volumes:
@@ -171,6 +170,7 @@ services:
       FRONTEND_TLS_ENABLED: ${FRONTEND_TLS_ENABLED:-false}
       FRONTEND_TLS_CERT_FILE: ${FRONTEND_TLS_CERT_FILE:-/app/local/https/verifier-lab.pem}
       FRONTEND_TLS_KEY_FILE: ${FRONTEND_TLS_KEY_FILE:-/app/local/https/verifier-lab-key.pem}
+      WORKBENCH_TLS_HEALTH_CA_FILE: ${WORKBENCH_TLS_HEALTH_CA_FILE-/app/local/https/mkcert-rootCA.pem}
       VITE_PORT: "5173"
     healthcheck:
       test:
@@ -178,13 +178,24 @@ services:
         - node
         - -e
         - |
-          const net = require("net");
-          if (process.env.FRONTEND_TLS_ENABLED === "true") {
-            const s = net.connect(5173, "127.0.0.1", () => { s.end(); process.exit(0); });
-            s.on("error", () => process.exit(1));
-          } else {
-            fetch("http://127.0.0.1:5173/").then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1));
+          const tls = process.env.FRONTEND_TLS_ENABLED === "true";
+          const client = require(tls ? "node:https" : "node:http");
+          const options = { hostname: "127.0.0.1", port: 5173, path: "/", signal: AbortSignal.timeout(5000) };
+          if (tls) {
+            options.rejectUnauthorized = true;
+            const caFile = process.env.WORKBENCH_TLS_HEALTH_CA_FILE;
+            if (caFile) options.ca = require("node:fs").readFileSync(caFile);
           }
+          client.get(options, (response) => {
+            response.destroy();
+            if (response.statusCode < 200 || response.statusCode >= 300) {
+              console.error("Frontend health check returned HTTP", response.statusCode);
+              process.exitCode = 1;
+            }
+          }).on("error", (error) => {
+            console.error(error.message);
+            process.exitCode = 1;
+          });
       interval: 5s
       timeout: 10s
       retries: 30
@@ -196,7 +207,7 @@ services:
       # this, `npm run dev` watches the image's frozen snapshot: edits never
       # reach the browser and a refresh looks like the change simply failed.
       - ./frontend:/app/frontend
-      # The Dockerfile runs `npm install` under WORKDIR /app/frontend, so
+      # The Dockerfile runs `npm ci` under WORKDIR /app/frontend, so
       # node_modules sits inside the mount above and the host copy would
       # shadow it — swapping the container's Linux esbuild/rollup binaries
       # for darwin ones. This anonymous volume keeps the image's copy.

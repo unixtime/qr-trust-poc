@@ -1,13 +1,14 @@
 import {
-  makeClearRuntimeSafetyProvider,
   makePgPool,
   makePostgresExecutorFromClient,
   makePostgresPersistenceService,
+  makePostgresRuntimeSafetyProvider,
   makePostgresVerifierCache,
   makeScannerDecisionPersistenceEventBus,
   makeScannerDecisionService,
   startScannerDecisionHttpRuntime,
 } from "../index.js"
+import { loadRuntimeEvidenceDatabaseUrl } from "../services/runtime-evidence-config.js"
 
 const DEFAULT_HOST = "127.0.0.1"
 const DEFAULT_PORT = 8090
@@ -15,12 +16,7 @@ const DEFAULT_VERIFIER_ID = "verifier:reference-http-runtime"
 const DEFAULT_ACCEPTED_ROOT_PROGRAM_IDS = ["root:qrtrust-demo:2026"]
 
 const main = async (): Promise<void> => {
-  const databaseUrl = process.env.QRTRUST_NETWORK_DATABASE_URL
-  if (!databaseUrl) {
-    throw new Error(
-      "Set QRTRUST_NETWORK_DATABASE_URL before starting the scanner-decision runtime.",
-    )
-  }
+  const databaseUrl = await loadRuntimeEvidenceDatabaseUrl()
 
   const host = process.env.QRTRUST_SCANNER_DECISION_HOST ?? DEFAULT_HOST
   const port = parsePort(
@@ -34,7 +30,13 @@ const main = async (): Promise<void> => {
     DEFAULT_ACCEPTED_ROOT_PROGRAM_IDS,
   )
 
-  const pool = makePgPool(databaseUrl)
+  const runtimeProviderId =
+    process.env.QRTRUST_SCANNER_RUNTIME_PROVIDER_ID?.trim() || undefined
+  const pool = makePgPool({
+    connectionString: databaseUrl,
+    connectionTimeoutMillis: 2_000,
+    statement_timeout: 2_000,
+  })
   const persistence = makePostgresPersistenceService(
     makePostgresExecutorFromClient(pool),
   )
@@ -44,7 +46,7 @@ const main = async (): Promise<void> => {
       accepted_root_program_ids: acceptedRootProgramIds,
     }),
     makeScannerDecisionPersistenceEventBus(persistence, verifierId),
-    makeClearRuntimeSafetyProvider(),
+    makePostgresRuntimeSafetyProvider(pool, runtimeProviderId),
   )
 
   const runtime = await startScannerDecisionHttpRuntime({
@@ -52,6 +54,7 @@ const main = async (): Promise<void> => {
     verifierId,
     host,
     port,
+    useServerClock: true,
   })
 
   console.log(
@@ -61,6 +64,7 @@ const main = async (): Promise<void> => {
         status: "listening",
         verifier_id: verifierId,
         accepted_root_program_ids: acceptedRootProgramIds,
+        runtime_safety_provider: runtimeProviderId ?? null,
         url: runtime.url,
         decisions_endpoint: `${runtime.url}/scanner/decisions`,
       },

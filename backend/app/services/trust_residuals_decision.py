@@ -74,6 +74,17 @@ RESIDUAL_FAMILIES: tuple[str, ...] = (
     "artifact_integrity",
 )
 
+# Closed input vocabulary from posted -00 Table 1. This is an input contract,
+# separate from the subsets that may reach a positive decision.
+RESIDUAL_TIERS: dict[str, frozenset[str]] = {
+    "issuer_chain": frozenset({"pass", "no-issuer", "unaccepted-issuer", "invalid-managed-claim", "revoked-issuer", "cross-root-contradiction"}),
+    "destination_policy": frozenset({"pass", "fail", "not-applicable", "unavailable"}),
+    "redirect_flow": frozenset({"pass", "warn", "fail", "not-applicable", "unavailable"}),
+    "runtime_safety": frozenset({"pass", "warn", "block", "stale", "unavailable", "not-checked"}),
+    "freshness": frozenset({"pass", "warn", "block", "not-applicable"}),
+    "artifact_integrity": frozenset({"pass", "warn", "fail", "block"}),
+}
+
 # D15 totality rule: the positive terminal is only reachable when every residual
 # sits in an explicitly positive-eligible tier. Any tier outside these sets —
 # including tiers added to compute_residuals() later — falls through to a
@@ -263,12 +274,40 @@ def map_status(
         ) from exc
 
 
+def decide_validated(
+    residuals: Mapping[str, str], *, profile: str,
+    mandatory_residuals: list[str] | tuple[str, ...] = (),
+) -> Decision:
+    """Strict pre-Delta boundary for externally supplied tier projections.
+
+    Rich evidence records still require the versioned harness schema/refs
+    validator. The internal decide() retains defensive unknown-tier behavior;
+    that behavior is not permission to accept undeclared inputs at this API.
+    """
+    if not isinstance(residuals, Mapping) or set(residuals) != set(RESIDUAL_FAMILIES):
+        raise ValueError("residual families must match the closed vocabulary")
+    for family, tier in residuals.items():
+        if not isinstance(tier, str) or tier not in RESIDUAL_TIERS[family]:
+            raise ValueError(f"unknown residual tier for {family}")
+    if not isinstance(profile, str) or profile not in KNOWN_PROFILES:
+        raise ValueError("unknown policy profile")
+    if not isinstance(mandatory_residuals, (list, tuple)):
+        raise ValueError("mandatory families must be an ordered collection")
+    mandatory = tuple(mandatory_residuals)
+    if any(not isinstance(family, str) or family not in RESIDUAL_TIERS for family in mandatory):
+        raise ValueError("unknown mandatory residual family")
+    if mandatory != tuple(family for family in RESIDUAL_FAMILIES if family in mandatory):
+        raise ValueError("mandatory families must be unique and in vector order")
+    return decide(residuals, profile=profile, mandatory_residuals=mandatory)
+
+
 def decide(
     residuals: Mapping[str, str],
     *,
     profile: str,
     mandatory_residuals: Iterable[str] = (),
 ) -> Decision:
+    """Internal tier evaluation; untrusted callers must use decide_validated()."""
     if profile not in KNOWN_PROFILES:
         raise UnknownProfileError(
             f"unknown policy profile {profile!r}; expected one of "

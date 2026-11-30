@@ -8,6 +8,19 @@ implementation, evidence, and operating paths for the QR Trust PoC.
     establish a production trust authority, universal standard, field detection
     rate, or user-comprehension result.
 
+## What to try first
+
+Run the [local workbench](public/RUN_GUIDE.md) and compare an approved
+destination with a destination that violates the issuer's policy. For an
+enrolled resolver with no final-destination observation, the scanner shows
+**Redirect destination unverified** and blocks opening. Check the explanation
+before comparing the actions. Distinct evidence can lead to the same refusal.
+
+The [scanner decision matrix](public/SCANNER_DECISION_MATRIX.md) explains
+how evidence and opening policy determine the result. The
+[redirect policy](public/SHORT_URL_REDIRECT_POLICY.md) describes which
+observations the reference implementation can use.
+
 ## Start by role
 
 | Reader | Recommended path |

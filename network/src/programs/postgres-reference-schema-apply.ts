@@ -1,11 +1,9 @@
-import { readFileSync } from "node:fs"
-import { resolve } from "node:path"
-
 import { Console, Effect } from "effect"
 import type { Pool } from "pg"
 
 import { makePgPool } from "../index.js"
 import { persistenceError, type NetworkError } from "../errors.js"
+import { loadPostgresMigrations } from "../services/postgres-migrations.js"
 
 const databaseUrl = process.env.QRTRUST_NETWORK_DATABASE_URL
 
@@ -30,13 +28,13 @@ const expectedTables = [
 const applyReferenceSchema = (connectionString: string) =>
   withPgPool(connectionString, (pool) =>
     Effect.gen(function* () {
-      const schemaSql = readFileSync(referenceSchemaPath(), "utf8")
-
-      yield* runPoolCommand(
-        pool,
-        "reference_schema.apply_idempotent",
-        schemaSql,
-      )
+      for (const migration of loadPostgresMigrations()) {
+        yield* runPoolCommand(
+          pool,
+          `reference_schema.apply_idempotent.${migration.migration_id}`,
+          migration.sql,
+        )
+      }
 
       const installedTables = yield* fetchQrTrustTables(pool)
       const missingTables = expectedTables.filter(
@@ -77,12 +75,6 @@ const withPgPool = <A>(
         catch: (cause) =>
           persistenceError("Postgres pool shutdown failed.", cause),
       }).pipe(Effect.orDie),
-  )
-
-const referenceSchemaPath = (): string =>
-  resolve(
-    process.cwd(),
-    "../docs/public/network-contracts/reference-postgres-schema.sql",
   )
 
 const runPoolCommand = (

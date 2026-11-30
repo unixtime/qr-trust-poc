@@ -415,9 +415,13 @@ Optional local HTTPS for Safari or other secure-context camera testing:
 FRONTEND_TLS_ENABLED=true \
 FRONTEND_TLS_CERT_FILE=../local/https/verifier-lab.pem \
 FRONTEND_TLS_KEY_FILE=../local/https/verifier-lab-key.pem \
+WORKBENCH_TLS_HEALTH_CA_FILE=../local/https/mkcert-rootCA.pem \
 VITE_BACKEND_TARGET=https://127.0.0.1:8444 \
 npm run dev -- --host 0.0.0.0 --port 5173
 ```
+
+For HTTPS Compose, regenerate older lab certificates that lack the `api` hostname with
+`scripts/create_local_https_certs.sh` before restarting the stack.
 
 ## Native iPhone Scanner
 
@@ -730,7 +734,9 @@ governance subscriber, and runtime subscriber.
 
 For the full local HTTPS admin stack with NATS propagation, use
 `make up-https-admin-shared-infra-nats`. That target starts the API, frontend,
-broker, outbox publisher, governance subscriber, and runtime subscriber together.
+and broker first. It waits for the API and checks the migration head before
+starting the outbox publisher, governance subscriber, and runtime subscriber.
+The standalone worker targets require an existing database at its migration head.
 Run `qrtrustctl demo-bootstrap` first when the governance and runtime subscribers
 need their DB-backed allowlist rows.
 
@@ -778,6 +784,15 @@ subscriber. The worker loads `QRTRUST_RUNTIME_SUBSCRIBER_ID` from Postgres, fetc
 and persists normalized rows into `qr_trust.runtime_observations`. Tail it with
 `make logs-network-runtime-subscriber-worker`.
 
+To run the internal TypeScript scanner and collect a runtime verdict for a
+registered policy destination, add the opt-in `compose.runtime-evidence.yml`
+overlay to the same project. Follow the database grants and startup commands
+in the [scanner HTTP runtime](network-contracts/scanner-decision-http-runtime.md#compose-runtime-services)
+and [runtime provider](network-contracts/runtime-safety-provider-deployment-policy.md#registered-https-provider-acquisition)
+guides. With this overlay, use the
+[restricted subscriber login and secret files](network-contracts/runtime-safety-provider-deployment-policy.md#restricted-runtime-subscriber)
+when starting the runtime subscriber.
+
 For federation, stale-cache, or cross-root contradiction demos, start the
 optional second verifier node:
 
@@ -801,9 +816,11 @@ make check-ios-provider-config
 make iphone-evidence-preflight
 ```
 
-This writes and validates the ignored local provider profile, confirms the HTTPS
-verifier is reachable, prints the primary local verifier candidate, detects a
-paired physical iPhone, and reports if Developer Mode is disabled.
+This writes and validates the ignored local provider profile, checks both verifier
+URLs over HTTPS with hostname verification, and checks for a paired physical
+iPhone and Developer Mode. The Mac preflight trusts `local/https/mkcert-rootCA.pem`
+by default. Set `IPHONE_TLS_CA_FILE` to a different PEM file to use another CA,
+or set it to an empty string to use curl's default trust store.
 
 Native app scope:
 

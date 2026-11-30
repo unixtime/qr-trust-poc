@@ -16,7 +16,6 @@ struct ContentView: View {
     @State private var showingQRUseGuide = false
     @State private var showingProviderProfileImporter = false
     @State private var selectedDetailResult: ScanResult?
-    @State private var pendingOpenResult: ScanResult?
     @State private var evidenceExportPackage: EvidenceExportPackage?
     @State private var evidenceExportError: String?
 
@@ -27,6 +26,7 @@ struct ContentView: View {
     @State private var isTorchAvailable = false
     @State private var scannerPhotoItem: PhotosPickerItem?
     @State private var scannerImportError: String?
+    @State private var scannerCameraError: String?
 
     var body: some View {
         TabView(selection: $selectedSection) {
@@ -121,17 +121,21 @@ struct ContentView: View {
         .sheet(item: $selectedDetailResult) { result in
             ResultDetailView(result: result, showTechnicalDetails: showTechnicalDetails)
         }
-        .sheet(item: $pendingOpenResult) { result in
-            if let destinationURL = openableURL(for: result) {
+        .sheet(item: Binding(
+            get: { viewModel.pendingOpenReview },
+            set: { if $0 == nil { viewModel.cancelOpenDestinationReview() } }
+        )) { review in
+            if let destinationURL = viewModel.openableURL(for: review.result) {
                 OpenDestinationReviewSheet(
-                    result: result,
+                    result: review.result,
                     destinationURL: destinationURL,
                     onCancel: {
-                        pendingOpenResult = nil
+                        viewModel.cancelOpenDestinationReview(review.id)
                     },
                     onOpen: {
-                        openURL(destinationURL)
-                        pendingOpenResult = nil
+                        if let approvedURL = viewModel.confirmOpenDestination(review.id) {
+                            openURL(approvedURL)
+                        }
                     }
                 )
                 .presentationDetents([.medium, .large])
@@ -205,7 +209,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Label("Simple signal, managed trust", systemImage: "shield.checkered")
                     .font(.headline)
-                Text("Green means approved, orange means review first, and red means a verifier warning was found. The app informs; you still choose what to open.")
+                Text("Green lets you open. Orange asks you to review. Red blocks opening.")
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -242,7 +246,7 @@ struct ContentView: View {
                 .foregroundStyle(AppTheme.ink)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Text("QR Trust turns the verifier decision into a plain green, orange, or red signal. The final choice stays with the user.")
+            Text("See what the verifier checked and whether the destination can open.")
                 .font(.body)
                 .foregroundStyle(AppTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -309,7 +313,7 @@ struct ContentView: View {
             }
 
             if let scannerUX = result.scannerUX {
-                scannerRiskSummary(scannerUX, tone: result.tone)
+                scannerRiskSummary(scannerUX, result: result)
             }
 
             residualVectorCard(for: result)
@@ -461,8 +465,8 @@ struct ContentView: View {
         .background(AppTheme.surfaceAlt, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    private func scannerRiskSummary(_ scannerUX: ScannerDecisionUX, tone: TrustTone) -> some View {
-        let color = scannerRiskColor(scannerUX, fallbackTone: tone)
+    private func scannerRiskSummary(_ scannerUX: ScannerDecisionUX, result: ScanResult) -> some View {
+        let color = scannerRiskColor(scannerUX, fallbackTone: result.tone)
 
         return VStack(alignment: .leading, spacing: 10) {
             Capsule()
@@ -479,7 +483,7 @@ struct ContentView: View {
                 Text("\(scannerUX.riskScore)/100")
                     .font(.caption.monospacedDigit().weight(.semibold))
                     .foregroundStyle(AppTheme.muted)
-                if scannerUX.holdRequired {
+                if result.requiredHoldMilliseconds != nil {
                     Label("Hold to open", systemImage: "hand.tap")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(color)
@@ -601,9 +605,9 @@ struct ContentView: View {
         switch result.tone {
         case .trusted:
             HStack(spacing: 10) {
-                if openableURL(for: result) != nil {
+                if viewModel.openableURL(for: result) != nil {
                     Button("Open site") {
-                        prepareOpenDestination(result)
+                        viewModel.prepareOpenDestination(result)
                     }
                     .buttonStyle(FilledCapsuleButtonStyle(tint: AppTheme.green, foreground: .white))
                 }
@@ -616,9 +620,9 @@ struct ContentView: View {
             }
         case .caution, .blocked:
             VStack(spacing: 10) {
-                if openableURL(for: result) != nil {
+                if viewModel.openableURL(for: result) != nil {
                     Button(openActionTitle(for: result)) {
-                        prepareOpenDestination(result)
+                        viewModel.prepareOpenDestination(result)
                     }
                     .buttonStyle(
                         FilledCapsuleButtonStyle(
@@ -643,9 +647,9 @@ struct ContentView: View {
                     }
                     .buttonStyle(FilledCapsuleButtonStyle(tint: AppTheme.orange, foreground: .white))
 
-                    if openableURL(for: result) != nil {
+                    if viewModel.openableURL(for: result) != nil {
                         Button("Open anyway") {
-                            prepareOpenDestination(result)
+                            viewModel.prepareOpenDestination(result)
                         }
                         .buttonStyle(OutlineCapsuleButtonStyle())
                     }
@@ -747,9 +751,9 @@ struct ContentView: View {
         }
         .buttonStyle(.plain)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if openableURL(for: item) != nil {
+            if viewModel.openableURL(for: item) != nil {
                 Button {
-                    prepareOpenDestination(item)
+                    viewModel.prepareOpenDestination(item)
                 } label: {
                     Label(item.tone == .trusted ? "Open" : "Review", systemImage: "safari")
                 }
@@ -783,9 +787,7 @@ struct ContentView: View {
             }
 
             Section("Signal colors") {
-                colorMeaning(color: AppTheme.green, title: "Green", body: "The issuer, destination, and current policy line up for this use.")
-                colorMeaning(color: AppTheme.orange, title: "Orange", body: "The app could not fully verify the QR. Continue only if the source is trusted.")
-                colorMeaning(color: AppTheme.red, title: "Red", body: "A verifier check raised a high-risk warning. Opening is still your choice, but it needs extra caution.")
+                signalColorRows
             }
 
             Section("Trust path") {
@@ -815,8 +817,8 @@ struct ContentView: View {
                 )
                 learnInfoRow(
                     symbol: "hand.raised",
-                    title: "The app informs; you decide",
-                    body: "QR Trust makes the trust state visible. It should not silently replace user judgment, so warned links require explicit review before opening."
+                    title: "When you can open a destination",
+                    body: "You confirm before leaving the app. Orange results may require a hold. Red results block opening."
                 )
             }
 
@@ -850,13 +852,18 @@ struct ContentView: View {
                 .foregroundStyle(AppTheme.ink)
 
             VStack(spacing: 10) {
-                colorMeaning(color: AppTheme.green, title: "Green", body: "The issuer, destination, and current policy line up for this use.")
-                colorMeaning(color: AppTheme.orange, title: "Orange", body: "The app could not fully verify the QR. Continue only if the source is trusted.")
-                colorMeaning(color: AppTheme.red, title: "Red", body: "A verifier check raised a high-risk warning. Opening is still your choice, but it needs extra caution.")
+                signalColorRows
             }
         }
         .padding(18)
         .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 26))
+    }
+
+    @ViewBuilder
+    private var signalColorRows: some View {
+        colorMeaning(color: AppTheme.green, title: "Green", body: "The issuer, destination, and current policy line up for this use.")
+        colorMeaning(color: AppTheme.orange, title: "Orange", body: "The app could not fully verify the QR. Continue only if the source is trusted.")
+        colorMeaning(color: AppTheme.red, title: "Red", body: "Opening is blocked. Review the decision path to see why.")
     }
 
     private var trustLayersCard: some View {
@@ -879,20 +886,6 @@ struct ContentView: View {
                 .font(.headline)
                 .foregroundStyle(AppTheme.ink)
             Text("A signed QR is accepted while its validity window is open and the issuer stays trusted. Scanning it again does not change the answer — an expired window does.")
-                .font(.subheadline)
-                .foregroundStyle(AppTheme.muted)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(18)
-        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 26))
-    }
-
-    private var userChoiceCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("The app informs, the user decides", systemImage: "person.crop.circle.badge.exclamationmark")
-                .font(.headline)
-                .foregroundStyle(AppTheme.ink)
-            Text("QR Trust should make the trust state visible and understandable. It should not silently replace user judgment. That is why warned links can still be opened after an explicit confirmation.")
                 .font(.subheadline)
                 .foregroundStyle(AppTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1367,14 +1360,10 @@ struct ContentView: View {
         NavigationStack {
             ZStack {
                 ScannerView(
-                    onPayload: { payload in
-                        showingScanner = false
-                        Task {
-                            await viewModel.handleScannedPayload(payload)
-                        }
-                    },
+                    onPayload: submitScannerPayload,
                     onFailure: { reason in
-                        showingScanner = false
+                        guard showingScanner else { return }
+                        scannerCameraError = reason
                         viewModel.handleCameraFailure(reason)
                     },
                     reticleSide: scannerReticleSide,
@@ -1401,15 +1390,17 @@ struct ContentView: View {
             // navigation bar's height below the region the camera is reading.
             .ignoresSafeArea()
             .overlay(alignment: .bottom) { scannerChrome }
-            .onChange(of: scannerPhotoItem) { _, newItem in
-                guard let newItem else { return }
+            .task(id: scannerPhotoItem) {
+                guard let scannerPhotoItem else { return }
                 scannerImportError = nil
-                Task { await importScannedImage(newItem) }
+                await importScannedImage(scannerPhotoItem)
             }
             .onDisappear {
                 isTorchOn = false
+                isTorchAvailable = false
                 scannerPhotoItem = nil
                 scannerImportError = nil
+                scannerCameraError = nil
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -1445,10 +1436,12 @@ struct ContentView: View {
     private var scannerChrome: some View {
         VStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Place the QR inside the frame")
+                Text(scannerCameraError == nil ? "Place the QR inside the frame" : "Check a QR image")
                     .font(.headline)
                     .foregroundStyle(AppTheme.cameraChrome)
-                Text("Only codes inside the frame are read. The camera closes automatically once one is found.")
+                Text(scannerCameraError == nil
+                    ? "Only codes inside the frame are read. The camera closes automatically once one is found."
+                    : "Import an image to check a QR code.")
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.cameraChrome.opacity(0.76))
                     .fixedSize(horizontal: false, vertical: true)
@@ -1457,8 +1450,8 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
 
-            if let scannerImportError {
-                Label(scannerImportError, systemImage: "exclamationmark.triangle.fill")
+            if let scannerError = scannerImportError ?? scannerCameraError {
+                Label(scannerError, systemImage: "exclamationmark.triangle.fill")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(AppTheme.cameraChrome)
                     .padding(.horizontal, 14)
@@ -1505,11 +1498,14 @@ struct ContentView: View {
     /// precisely the decision this app exists to leave with them.
     @MainActor
     private func importScannedImage(_ item: PhotosPickerItem) async {
-        // Clearing the selection lets the same photo be picked again after a
-        // miss; `onChange` would otherwise see no change and stay silent.
-        defer { scannerPhotoItem = nil }
+        let data = try? await item.loadTransferable(type: Data.self)
+        guard !Task.isCancelled, showingScanner, scannerPhotoItem == item else { return }
 
-        guard let data = try? await item.loadTransferable(type: Data.self) else {
+        // Clearing the selection lets the same photo be picked again after a
+        // miss.
+        scannerPhotoItem = nil
+
+        guard let data else {
             scannerImportError = "That image could not be read."
             return
         }
@@ -1517,8 +1513,7 @@ struct ContentView: View {
         switch QRImageDecoder.payloads(in: data) {
         case let payloads where payloads.count == 1:
             scannerImportError = nil
-            showingScanner = false
-            await viewModel.handleScannedPayload(payloads[0])
+            submitScannerPayload(payloads[0])
         case let payloads where payloads.isEmpty:
             scannerImportError = "No QR code found in that image."
         default:
@@ -1526,10 +1521,11 @@ struct ContentView: View {
         }
     }
 
-    private func prepareOpenDestination(_ result: ScanResult) {
-        if openableURL(for: result) != nil {
-            pendingOpenResult = result
-        }
+    @MainActor
+    private func submitScannerPayload(_ payload: String) {
+        guard showingScanner else { return }
+        showingScanner = false
+        Task { await viewModel.handleScannedPayload(payload) }
     }
 
     private func presentQRUseGuide() {
@@ -1545,44 +1541,13 @@ struct ContentView: View {
             return
         }
 
-        hasSeenQRUseGuide = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            guard !showingScanner, selectedDetailResult == nil, pendingOpenResult == nil else {
+            guard !hasSeenQRUseGuide, !showingScanner, selectedDetailResult == nil, viewModel.pendingOpenReview == nil else {
                 return
             }
+            hasSeenQRUseGuide = true
             showingQRUseGuide = true
         }
-    }
-
-    /// The URL this result may be opened with, or nil if it must not be opened.
-    ///
-    /// Single chokepoint for every open path: it decides whether the affordance
-    /// renders at all (`actionRow`, the history swipe action), whether the
-    /// review sheet presents (`prepareOpenDestination`), and whether the sheet
-    /// body draws. Both questions -- "are we permitted?" and "with what URL?" --
-    /// answer here on purpose, so no caller can obtain the URL without also
-    /// clearing the permission check.
-    private func openableURL(for result: ScanResult) -> URL? {
-        // An explicit verifier refusal outranks everything below. The server
-        // returns no open action in this case and the web client renders none;
-        // a scanner that offers "open anyway" after its own verifier said no is
-        // the client-side trust widening this project argues against.
-        guard !result.verifierRefusedOpen else {
-            return nil
-        }
-
-        let candidates = [result.destination, result.finalURL].compactMap { $0 }
-        for value in candidates {
-            guard
-                let url = URL(string: value),
-                let scheme = url.scheme?.lowercased(),
-                scheme == "http" || scheme == "https"
-            else {
-                continue
-            }
-            return url
-        }
-        return nil
     }
 
     private func visual(for tone: TrustTone) -> ResultVisual {
@@ -1607,7 +1572,7 @@ struct ContentView: View {
             return "Open site"
         }
         if result.tone == .blocked {
-            return "Review and open anyway"
+            return "Opening blocked"
         }
         if let primaryAction = result.scannerUX?.primaryAction,
            primaryAction.localizedCaseInsensitiveContains("caution") {
@@ -1730,7 +1695,7 @@ private struct ResultIndicator: View {
         case .unavailable:
             return "Orange outline, protection service unavailable"
         case .blocked:
-            return "Red, high-risk warning"
+            return "Red, opening blocked"
         }
     }
 }
@@ -1752,7 +1717,7 @@ private struct OpenDestinationReviewSheet: View {
         case .caution:
             return "Review before opening"
         case .blocked:
-            return "High-risk warning"
+            return "Opening blocked"
         case .unavailable:
             return "Check unavailable"
         case .checking:
@@ -1769,7 +1734,7 @@ private struct OpenDestinationReviewSheet: View {
         case .caution:
             return "This QR was not fully verified. Continue only if you trust where it came from and recognize the destination."
         case .blocked:
-            return "QR Trust found a concrete warning. Opening anyway may take you to a destination the issuer did not approve."
+            return "QR Trust blocked opening. Review the decision path for details."
         case .unavailable:
             return "The protection service could not complete the check. The destination is visible, but it was not verified."
         case .checking:
@@ -1780,31 +1745,17 @@ private struct OpenDestinationReviewSheet: View {
     }
 
     private var openTitle: String {
-        if holdRequired {
-            return result.tone == .blocked ? "Hold to open anyway" : "Hold to open"
+        if result.requiredHoldMilliseconds != nil {
+            return "Hold to open"
         }
         switch result.tone {
         case .trusted:
             return "Open in Safari"
         case .blocked:
-            return "Open anyway"
+            return "Opening blocked"
         default:
             return "Open with caution"
         }
-    }
-
-    private var holdRequired: Bool {
-        guard result.tone != .trusted else {
-            return false
-        }
-        if result.tone == .blocked {
-            return true
-        }
-        return result.scannerUX?.holdRequired == true
-    }
-
-    private var holdDuration: Double {
-        Double(max(result.scannerUX?.holdMilliseconds ?? 800, 800)) / 1000.0
     }
 
     private var symbol: String {
@@ -1875,10 +1826,10 @@ private struct OpenDestinationReviewSheet: View {
                     }
 
                     VStack(alignment: .leading, spacing: 8) {
-                        Label("You stay in control", systemImage: "hand.raised")
+                        Label("Before opening", systemImage: "hand.raised")
                             .font(.headline.weight(.bold))
                             .foregroundStyle(AppTheme.ink)
-                        Text("QR Trust gives a managed trust signal. Safari opens the destination only if you choose to continue.")
+                        Text("Review the destination. Safari opens it only after you confirm.")
                             .font(.footnote)
                             .foregroundStyle(AppTheme.muted)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1888,15 +1839,15 @@ private struct OpenDestinationReviewSheet: View {
                     .background(AppTheme.surfaceAlt, in: RoundedRectangle(cornerRadius: 22))
 
                     VStack(spacing: 10) {
-                        if holdRequired {
+                        if let holdMilliseconds = result.requiredHoldMilliseconds {
                             VStack(alignment: .leading, spacing: 8) {
                                 HoldToOpenButton(
                                     title: openTitle,
                                     tint: color,
-                                    duration: holdDuration,
+                                    duration: Double(holdMilliseconds) / 1000.0,
                                     onComplete: onOpen
                                 )
-                                Text("Press and hold briefly. This prevents accidental blind opens while keeping the final choice with you.")
+                                Text("Press and hold to confirm opening.")
                                     .font(.caption)
                                     .foregroundStyle(AppTheme.muted)
                                     .fixedSize(horizontal: false, vertical: true)

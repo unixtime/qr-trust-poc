@@ -147,13 +147,13 @@ where work_item.work_item_id = completed.work_item_id
 
 export const markArtifactPublicationWorkItemsFailedCommand = (
   failures: ReadonlyArray<ArtifactPublicationFailure>,
-  failedAt: Date,
+  _failedAt: Date,
 ): SqlCommand => ({
   name: "artifact_publication_work_items.mark_failed",
   text: `
 with failed(work_item_id, reason) as (
   select work_item_id, reason
-  from jsonb_to_recordset($2::jsonb) as row(work_item_id uuid, reason text)
+  from jsonb_to_recordset($1::jsonb) as row(work_item_id uuid, reason text)
 )
 update qr_trust.artifact_publication_work_items as work_item
 set
@@ -166,7 +166,6 @@ from failed
 where work_item.work_item_id = failed.work_item_id
 `.trim(),
   values: [
-    failedAt.toISOString(),
     jsonb(
       failures.map((failure) => ({
         work_item_id: failure.work_item_id,

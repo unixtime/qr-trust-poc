@@ -146,12 +146,6 @@ SEMGREP_EXCLUDED_RULES ?= --exclude-rule javascript.crypto-js.cryptojs-weak-algo
   --exclude-rule javascript.express.web.cors-default-config-express.cors-default-config-express \
   --exclude-rule javascript.koa.web.cors-default-config-koa.cors-default-config-koa
 PIP_AUDIT_VERSION ?= 2.9.0
-# PYSEC-2026-1325 (CVE-2024-23342, Minerva timing attack on P-256) has no fixed
-# version. ecdsa reaches this project only through python-jose, and
-# app/core/config.py pins ALGORITHM to HS256 -- symmetric HMAC, which never
-# touches a curve. Unreachable, so it is ignored by id rather than tolerated
-# by lowering the severity floor.
-PIP_AUDIT_IGNORED_VULNS ?= --ignore-vuln PYSEC-2026-1325
 
 help:
 	@printf "Targets:\n"
@@ -391,10 +385,10 @@ check-shared-infra-network:
 	./backend/.venv/bin/python scripts/shared_infra_network_preflight.py
 
 apply-backend-migrations: ensure-shared-infra-db
-	@cd backend && DB_HOST='$(EXTERNAL_DB_SETUP_HOST)' DB_PORT='$(EXTERNAL_DB_PORT)' DB_USER='$(EXTERNAL_DB_USER)' DB_PASSWORD='$(EXTERNAL_DB_PASSWORD)' DB_NAME='$(EXTERNAL_DB_NAME)' ./.venv/bin/alembic -c alembic.ini upgrade head
+	@cd backend && DATABASE_URL='' DB_HOST='$(EXTERNAL_DB_SETUP_HOST)' DB_PORT='$(EXTERNAL_DB_PORT)' DB_USER='$(EXTERNAL_DB_USER)' DB_PASSWORD='$(EXTERNAL_DB_PASSWORD)' DB_NAME='$(EXTERNAL_DB_NAME)' ./.venv/bin/alembic -c alembic.ini upgrade head
 
-check-backend-migrations: ensure-shared-infra-db
-	@cd backend && DB_HOST='$(EXTERNAL_DB_SETUP_HOST)' DB_PORT='$(EXTERNAL_DB_PORT)' DB_USER='$(EXTERNAL_DB_USER)' DB_PASSWORD='$(EXTERNAL_DB_PASSWORD)' DB_NAME='$(EXTERNAL_DB_NAME)' ./.venv/bin/alembic -c alembic.ini current
+check-backend-migrations:
+	@cd backend && DATABASE_URL='' DB_HOST='$(EXTERNAL_DB_SETUP_HOST)' DB_PORT='$(EXTERNAL_DB_PORT)' DB_USER='$(EXTERNAL_DB_USER)' DB_PASSWORD='$(EXTERNAL_DB_PASSWORD)' DB_NAME='$(EXTERNAL_DB_NAME)' ./.venv/bin/alembic -c alembic.ini current --check-heads
 
 apply-network-reference-schema: ensure-shared-infra-db
 	@cd network && QRTRUST_NETWORK_DATABASE_URL='postgres://$(EXTERNAL_DB_USER):$(EXTERNAL_DB_PASSWORD)@$(EXTERNAL_DB_SETUP_HOST):$(EXTERNAL_DB_PORT)/$(EXTERNAL_DB_NAME)' npm run postgres:apply-reference-schema
@@ -430,8 +424,25 @@ up-nats:
 # and compose merges overrides by service name across the whole project, so
 # omitting it leaves the NATS services carrying an environment but no image --
 # which invalidates the project even for a target that wants neither.
-up-network-outbox-worker: ensure-shared-infra-db
-	@QRTRUST_NETWORK_DATABASE_URL='postgres://$(EXTERNAL_DB_USER):$(EXTERNAL_DB_PASSWORD)@$(EXTERNAL_DB_HOST):$(EXTERNAL_DB_PORT)/$(EXTERNAL_DB_NAME)' \
+NETWORK_COMPOSE_FILES = -f compose.yml -f compose.nats.yml
+SHARED_NETWORK_COMPOSE_FILES = $(NETWORK_COMPOSE_FILES) -f compose.shared-infra.yml
+SHARED_WORKER_DB_ENV = \
+	EXTERNAL_DB_HOST='$(EXTERNAL_DB_HOST)' \
+	EXTERNAL_DB_PORT='$(EXTERNAL_DB_PORT)' \
+	EXTERNAL_DB_USER='$(EXTERNAL_DB_USER)' \
+	EXTERNAL_DB_PASSWORD='$(EXTERNAL_DB_PASSWORD)' \
+	EXTERNAL_DB_NAME='$(EXTERNAL_DB_NAME)'
+NETWORK_MIGRATION_STATUS = /app/backend/.venv/bin/alembic current --check-heads
+
+# Check from the Compose network so the database is the same one the workers
+# will use. A one-off status container leaves any running API service alone.
+.PHONY: check-network-worker-migrations
+check-network-worker-migrations:
+	@$(SHARED_WORKER_DB_ENV) docker compose $(SHARED_NETWORK_COMPOSE_FILES) \
+		run --rm -T --no-deps --build -e DATABASE_URL= api $(NETWORK_MIGRATION_STATUS)
+
+up-network-outbox-worker: check-network-worker-migrations
+	@$(SHARED_WORKER_DB_ENV) \
 	QRTRUST_NETWORK_NATS_URL='nats://nats:4222' \
 	QRTRUST_NETWORK_NATS_USER='$(QRTRUST_OUTBOX_NATS_USER)' \
 	QRTRUST_NETWORK_NATS_PASSWORD='$(QRTRUST_OUTBOX_NATS_PASSWORD)' \
@@ -449,8 +460,8 @@ up-network-outbox-worker: ensure-shared-infra-db
 logs-network-outbox-worker:
 	docker compose -f compose.yml -f compose.nats.yml -f compose.shared-infra.yml logs --tail=80 -f network-outbox-worker
 
-up-network-governance-subscriber-worker: ensure-shared-infra-db
-	@QRTRUST_NETWORK_DATABASE_URL='postgres://$(EXTERNAL_DB_USER):$(EXTERNAL_DB_PASSWORD)@$(EXTERNAL_DB_HOST):$(EXTERNAL_DB_PORT)/$(EXTERNAL_DB_NAME)' \
+up-network-governance-subscriber-worker: check-network-worker-migrations
+	@$(SHARED_WORKER_DB_ENV) \
 	QRTRUST_NETWORK_NATS_URL='nats://nats:4222' \
 	QRTRUST_NETWORK_NATS_USER='$(QRTRUST_GOVERNANCE_SUBSCRIBER_NATS_USER)' \
 	QRTRUST_NETWORK_NATS_PASSWORD='$(QRTRUST_GOVERNANCE_SUBSCRIBER_NATS_PASSWORD)' \
@@ -470,8 +481,8 @@ up-network-governance-subscriber-worker: ensure-shared-infra-db
 logs-network-governance-subscriber-worker:
 	docker compose -f compose.yml -f compose.nats.yml -f compose.shared-infra.yml logs --tail=80 -f network-governance-subscriber-worker
 
-up-network-runtime-subscriber-worker: ensure-shared-infra-db
-	@QRTRUST_NETWORK_DATABASE_URL='postgres://$(EXTERNAL_DB_USER):$(EXTERNAL_DB_PASSWORD)@$(EXTERNAL_DB_HOST):$(EXTERNAL_DB_PORT)/$(EXTERNAL_DB_NAME)' \
+up-network-runtime-subscriber-worker: check-network-worker-migrations
+	@$(SHARED_WORKER_DB_ENV) \
 	QRTRUST_NETWORK_NATS_URL='nats://nats:4222' \
 	QRTRUST_NETWORK_NATS_USER='$(QRTRUST_RUNTIME_SUBSCRIBER_NATS_USER)' \
 	QRTRUST_NETWORK_NATS_PASSWORD='$(QRTRUST_RUNTIME_SUBSCRIBER_NATS_PASSWORD)' \
@@ -521,8 +532,8 @@ up-secondary-verifier-node-shared-infra: ensure-shared-infra-db
 logs-secondary-verifier-node:
 	docker compose --profile verifier-federation logs --tail=80 -f api-verifier-b
 
-up-network-artifact-publication-worker: ensure-shared-infra-db
-	@QRTRUST_NETWORK_DATABASE_URL='postgres://$(EXTERNAL_DB_USER):$(EXTERNAL_DB_PASSWORD)@$(EXTERNAL_DB_HOST):$(EXTERNAL_DB_PORT)/$(EXTERNAL_DB_NAME)' \
+up-network-artifact-publication-worker: check-network-worker-migrations
+	@$(SHARED_WORKER_DB_ENV) \
 	QRTRUST_ARTIFACT_PUBLICATION_WORKER_ID='$(QRTRUST_ARTIFACT_PUBLICATION_WORKER_ID)' \
 	QRTRUST_ARTIFACT_PUBLICATION_BATCH_SIZE='$(QRTRUST_ARTIFACT_PUBLICATION_BATCH_SIZE)' \
 	QRTRUST_ARTIFACT_PUBLICATION_POLL_INTERVAL_MS='$(QRTRUST_ARTIFACT_PUBLICATION_POLL_INTERVAL_MS)' \
@@ -533,8 +544,8 @@ up-network-artifact-publication-worker: ensure-shared-infra-db
 logs-network-artifact-publication-worker:
 	docker compose -f compose.yml -f compose.nats.yml -f compose.shared-infra.yml logs --tail=80 -f network-artifact-publication-worker
 
-up-network-verifier-cache-worker: ensure-shared-infra-db
-	@QRTRUST_NETWORK_DATABASE_URL='postgres://$(EXTERNAL_DB_USER):$(EXTERNAL_DB_PASSWORD)@$(EXTERNAL_DB_HOST):$(EXTERNAL_DB_PORT)/$(EXTERNAL_DB_NAME)' \
+up-network-verifier-cache-worker: check-network-worker-migrations
+	@$(SHARED_WORKER_DB_ENV) \
 	QRTRUST_VERIFIER_CACHE_WORKER_ID='$(QRTRUST_VERIFIER_CACHE_WORKER_ID)' \
 	QRTRUST_VERIFIER_CACHE_BATCH_SIZE='$(QRTRUST_VERIFIER_CACHE_BATCH_SIZE)' \
 	QRTRUST_VERIFIER_CACHE_POLL_INTERVAL_MS='$(QRTRUST_VERIFIER_CACHE_POLL_INTERVAL_MS)' \
@@ -570,6 +581,14 @@ up-https-admin-shared-infra: ensure-shared-infra-db
 	EXTERNAL_REDIS_DB='$(EXTERNAL_REDIS_DB)' \
 	docker compose -f compose.yml -f compose.nats.yml -f compose.shared-infra.yml up -d --build --remove-orphans api frontend
 	@$(MAKE) --no-print-directory check-stack-settled COMPOSE_STACK_FILES='-f compose.yml -f compose.nats.yml -f compose.shared-infra.yml'
+
+# Full-stack startup lets the API finish its normal upgrades before it checks
+# the current revision and starts the worker services.
+define start-network-stack
+sh -ec 'docker compose "$$@" up -d --build --wait api frontend nats && \
+	docker compose "$$@" exec -T -e DATABASE_URL= api $(NETWORK_MIGRATION_STATUS) && \
+	docker compose "$$@" up -d --build $(2)' sh $(1)
+endef
 
 up-https-admin-shared-infra-nats: ensure-shared-infra-db
 	@docker compose stop postgres redis >/dev/null 2>&1 || true
@@ -620,7 +639,7 @@ up-https-admin-shared-infra-nats: ensure-shared-infra-db
 	QRTRUST_RUNTIME_SUBSCRIBER_DURABLE='$(QRTRUST_RUNTIME_SUBSCRIBER_DURABLE)' \
 	QRTRUST_RUNTIME_SUBSCRIBER_MAX_MESSAGES='$(QRTRUST_RUNTIME_SUBSCRIBER_MAX_MESSAGES)' \
 	QRTRUST_RUNTIME_SUBSCRIBER_EXPIRES_MS='$(QRTRUST_RUNTIME_SUBSCRIBER_EXPIRES_MS)' \
-	docker compose -f compose.yml -f compose.nats.yml -f compose.shared-infra.yml up -d --build --remove-orphans api frontend nats network-outbox-worker network-governance-subscriber-worker network-runtime-subscriber-worker
+	$(call start-network-stack,$(SHARED_NETWORK_COMPOSE_FILES),--remove-orphans api frontend nats network-outbox-worker network-governance-subscriber-worker network-runtime-subscriber-worker)
 	@$(MAKE) --no-print-directory check-stack-settled COMPOSE_STACK_FILES='-f compose.yml -f compose.nats.yml -f compose.shared-infra.yml'
 
 # Self-contained counterpart to up-https-admin-shared-infra-nats: Postgres and
@@ -629,9 +648,8 @@ up-https-admin-shared-infra-nats: ensure-shared-infra-db
 # database server at all. This is the demo default; the shared-infra targets
 # exist for the case where an external server is already the source of truth.
 #
-# QRTRUST_NETWORK_DATABASE_URL is deliberately NOT set here. compose.nats.yml
-# already defaults every worker to the in-compose postgres service, and
-# restating those credentials in the Makefile would let the two drift apart.
+# Use the Compose database defaults for every worker in this target. The
+# shared-infra target supplies a separate database when requested.
 #
 # No --remove-orphans, unlike the shared-infra sibling: this file set leaves
 # api-verifier-b (profile verifier-federation) unselected, and orphan removal
@@ -656,6 +674,7 @@ up-https-admin-nats:
 	NATS_PUBLISH_PORT='$(NATS_PUBLISH_PORT)' \
 	NATS_MONITOR_PUBLISH_HOST='$(NATS_MONITOR_PUBLISH_HOST)' \
 	NATS_MONITOR_PUBLISH_PORT='$(NATS_MONITOR_PUBLISH_PORT)' \
+	QRTRUST_NETWORK_DATABASE_URL='' \
 	QRTRUST_NETWORK_NATS_URL='nats://nats:4222' \
 	QRTRUST_NETWORK_NATS_USER='$(QRTRUST_OUTBOX_NATS_USER)' \
 	QRTRUST_NETWORK_NATS_PASSWORD='$(QRTRUST_OUTBOX_NATS_PASSWORD)' \
@@ -690,7 +709,7 @@ up-https-admin-nats:
 	QRTRUST_VERIFIER_CACHE_POLL_INTERVAL_MS='$(QRTRUST_VERIFIER_CACHE_POLL_INTERVAL_MS)' \
 	QRTRUST_VERIFIER_CACHE_IDLE_POLL_INTERVAL_MS='$(QRTRUST_VERIFIER_CACHE_IDLE_POLL_INTERVAL_MS)' \
 	QRTRUST_VERIFIER_CACHE_IDLE_ITERATION_LIMIT='$(QRTRUST_VERIFIER_CACHE_IDLE_ITERATION_LIMIT)' \
-	docker compose -f compose.yml -f compose.nats.yml up -d --build postgres redis api frontend nats network-outbox-worker network-governance-subscriber-worker network-runtime-subscriber-worker network-artifact-publication-worker network-verifier-cache-worker
+	$(call start-network-stack,$(NETWORK_COMPOSE_FILES),network-outbox-worker network-governance-subscriber-worker network-runtime-subscriber-worker network-artifact-publication-worker network-verifier-cache-worker)
 	@$(MAKE) --no-print-directory check-stack-settled COMPOSE_STACK_FILES='-f compose.yml -f compose.nats.yml'
 
 # The gate every bring-up target ends with. `docker compose up -d` exits 0 once
@@ -786,7 +805,8 @@ dev-frontend:
 	cd frontend && VITE_BACKEND_TARGET='http://$(API_PUBLISH_HOST):$(API_PUBLISH_PORT)' npm run dev -- --host '$(FRONTEND_DEV_HOST)' --port '$(FRONTEND_DEV_PORT)'
 
 dev-frontend-https:
-	cd frontend && VITE_BACKEND_TARGET='https://127.0.0.1:$(HTTPS_API_PUBLISH_PORT)' npm run dev -- --host '$(FRONTEND_DEV_HOST)' --port '$(FRONTEND_DEV_PORT)'
+	cd frontend && WORKBENCH_TLS_HEALTH_CA_FILE="$${WORKBENCH_TLS_HEALTH_CA_FILE-$(CURDIR)/local/https/mkcert-rootCA.pem}" \
+		VITE_BACKEND_TARGET='https://127.0.0.1:$(HTTPS_API_PUBLISH_PORT)' npm run dev -- --host '$(FRONTEND_DEV_HOST)' --port '$(FRONTEND_DEV_PORT)'
 
 check-route-navigation:
 	FRONTEND_BASE_URL='$(ROUTE_SMOKE_FRONTEND_BASE_URL)' \
@@ -1087,15 +1107,27 @@ network-readiness-report-production:
 	cd network && QRTRUST_DEPLOYMENT_READINESS_MODE=production QRTRUST_DEPLOYMENT_READINESS_JSON=../local/network-readiness-production-report.json QRTRUST_DEPLOYMENT_READINESS_MD=../local/network-readiness-production-report.md npm run deployment:readiness-report
 
 network-readiness-report-production-drill:
-	cd network && QRTRUST_DEPLOYMENT_READINESS_MODE=production QRTRUST_DEPLOYMENT_READINESS_EVIDENCE_JSON=../docs/public/network-contracts/deployment-readiness.evidence.example.json QRTRUST_NETWORK_DATABASE_URL=postgres://qrtrust.example/reference QRTRUST_MIGRATION_LEDGER_ENABLED=true QRTRUST_RESTORE_AUTOMATION_DOCUMENTED=true QRTRUST_PACKAGED_DEPLOYMENT_OWNERSHIP_DOCUMENTED=true QRTRUST_NETWORK_NATS_URL=nats://qrtrust.example:4222 QRTRUST_MANAGED_KEY_MATERIAL_PROVIDER=managed://qrtrust/key-material QRTRUST_MANAGED_SIGNING_CUSTODY_PROVIDER=managed://qrtrust/signing-custody QRTRUST_CUSTODY_AUDIT_EXPORT_CONFIGURED=true QRTRUST_RUNTIME_SAFETY_PROVIDER=managed://qrtrust/runtime-safety QRTRUST_SCANNER_DECISION_PERSISTENCE_ENABLED=true QRTRUST_WORKER_OPERATIONS_EVIDENCE_READY=true QRTRUST_OPERATOR_RUNBOOKS_DOCUMENTED=true QRTRUST_DEPLOYMENT_READINESS_JSON=../local/network-readiness-production-drill-report.json QRTRUST_DEPLOYMENT_READINESS_MD=../local/network-readiness-production-drill-report.md npm run deployment:readiness-report
+	cd network && QRTRUST_DEPLOYMENT_READINESS_MODE=production QRTRUST_DEPLOYMENT_READINESS_EVIDENCE_JSON=../docs/public/network-contracts/deployment-readiness.evidence.example.json QRTRUST_NETWORK_DATABASE_URL=postgres://qrtrust.example/reference QRTRUST_MIGRATION_LEDGER_ENABLED=true QRTRUST_RESTORE_AUTOMATION_DOCUMENTED=true QRTRUST_DEPLOYMENT_READINESS_PACKAGED_DEPLOYMENT_APPROVAL_EVIDENCE_PACKET=../docs/public/network-contracts/examples/packaged-deployment-approval-evidence-production-drill.json QRTRUST_DEPLOYMENT_READINESS_RESTORE_AUTOMATION_EVIDENCE_PACKET=../docs/public/network-contracts/examples/restore-automation-evidence-production-drill.json QRTRUST_PACKAGED_DEPLOYMENT_OWNERSHIP_DOCUMENTED=true QRTRUST_NETWORK_NATS_URL=nats://qrtrust.example:4222 QRTRUST_MANAGED_KEY_MATERIAL_PROVIDER=managed://qrtrust/key-material QRTRUST_MANAGED_SIGNING_CUSTODY_PROVIDER=managed://qrtrust/signing-custody QRTRUST_CUSTODY_AUDIT_EXPORT_CONFIGURED=true QRTRUST_RUNTIME_SAFETY_PROVIDER=managed://qrtrust/runtime-safety QRTRUST_SCANNER_DECISION_PERSISTENCE_ENABLED=true QRTRUST_WORKER_OPERATIONS_EVIDENCE_READY=true QRTRUST_OPERATOR_RUNBOOKS_DOCUMENTED=true QRTRUST_DEPLOYMENT_READINESS_JSON=../local/network-readiness-production-drill-report.json QRTRUST_DEPLOYMENT_READINESS_MD=../local/network-readiness-production-drill-report.md npm run deployment:readiness-report
 
 network-readiness-bundle-production-drill: network-readiness-report-production-drill
-	cd network && QRTRUST_DEPLOYMENT_READINESS_REPORT_JSON=../local/network-readiness-production-drill-report.json QRTRUST_DEPLOYMENT_READINESS_REPORT_MD=../local/network-readiness-production-drill-report.md QRTRUST_DEPLOYMENT_READINESS_OPERATOR_EVIDENCE_INDEX_PACKET=../docs/public/network-contracts/examples/operator-evidence-index-production-candidate.json QRTRUST_DEPLOYMENT_READINESS_BUNDLE_JSON=../local/network-readiness-production-drill-bundle.json npm run deployment:readiness-bundle
+	cd network && QRTRUST_DEPLOYMENT_READINESS_REPORT_JSON=../local/network-readiness-production-drill-report.json QRTRUST_DEPLOYMENT_READINESS_REPORT_MD=../local/network-readiness-production-drill-report.md QRTRUST_DEPLOYMENT_READINESS_PACKAGED_DEPLOYMENT_APPROVAL_EVIDENCE_PACKET=../docs/public/network-contracts/examples/packaged-deployment-approval-evidence-production-drill.json QRTRUST_DEPLOYMENT_READINESS_RESTORE_AUTOMATION_EVIDENCE_PACKET=../docs/public/network-contracts/examples/restore-automation-evidence-production-drill.json QRTRUST_DEPLOYMENT_READINESS_OPERATOR_EVIDENCE_INDEX_PACKET=../docs/public/network-contracts/examples/operator-evidence-index-production-candidate.json QRTRUST_DEPLOYMENT_READINESS_BUNDLE_JSON=../local/network-readiness-production-drill-bundle.json npm run deployment:readiness-bundle
 
-network-reference-handoff-bundle: network-adoption-stage-report network-readiness-report network-readiness-bundle network-production-evidence-intake
+# Reference handoff recipes explicitly use fixture comparison evidence.
+network-reference-handoff-bundle network-reference-handoff-production-drill: export QRTRUST_PRODUCTION_EVIDENCE_INDEX_JSON = ../docs/public/network-contracts/examples/operator-evidence-index-production-candidate.json
+
+network-reference-handoff-bundle: network-adoption-stage-report network-readiness-report network-production-evidence-intake
+	@$(MAKE) --no-print-directory network-readiness-bundle
 	cd network && npm run reference-network:handoff-bundle
 
-network-reference-handoff-production-drill: network-adoption-stage-production-drill network-readiness-bundle-production-drill network-production-evidence-intake
+network-reference-handoff-production-drill: export QRTRUST_PRODUCTION_EVIDENCE_COLLECTION_TEMPLATE_JSON = ../local/production-drill-evidence/collection-template.json
+network-reference-handoff-production-drill: export QRTRUST_PRODUCTION_EVIDENCE_COLLECTION_TEMPLATE_MD = ../local/production-drill-evidence/collection-template.md
+network-reference-handoff-production-drill: export QRTRUST_PRODUCTION_EVIDENCE_GAP_JSON = ../local/production-drill-evidence/gap-report.json
+network-reference-handoff-production-drill: export QRTRUST_PRODUCTION_EVIDENCE_GAP_MD = ../local/production-drill-evidence/gap-report.md
+network-reference-handoff-production-drill: export QRTRUST_PRODUCTION_EVIDENCE_INTAKE_JSON = ../local/production-drill-evidence/intake-report.json
+network-reference-handoff-production-drill: export QRTRUST_PRODUCTION_EVIDENCE_INTAKE_MD = ../local/production-drill-evidence/intake-report.md
+
+network-reference-handoff-production-drill: network-adoption-stage-production-drill network-readiness-bundle-production-drill
+	@$(MAKE) --no-print-directory network-production-evidence-intake
 	cd network && QRTRUST_REFERENCE_HANDOFF_ADOPTION_JSON=../local/reference-network-adoption-production-drill-report.json QRTRUST_REFERENCE_HANDOFF_ADOPTION_MD=../local/reference-network-adoption-production-drill-report.md QRTRUST_REFERENCE_HANDOFF_READINESS_BUNDLE_JSON=../local/network-readiness-production-drill-bundle.json QRTRUST_REFERENCE_HANDOFF_READINESS_REPORT_JSON=../local/network-readiness-production-drill-report.json QRTRUST_REFERENCE_HANDOFF_READINESS_REPORT_MD=../local/network-readiness-production-drill-report.md QRTRUST_REFERENCE_HANDOFF_OPERATOR_EVIDENCE_INDEX_PACKET=../docs/public/network-contracts/examples/operator-evidence-index-production-candidate.json QRTRUST_REFERENCE_HANDOFF_PRODUCTION_OPERATOR_EVIDENCE_INDEX_PACKET=../docs/public/network-contracts/examples/operator-evidence-index-production-candidate.json QRTRUST_REFERENCE_HANDOFF_BUNDLE_JSON=../local/reference-network-production-drill-handoff-bundle.json npm run reference-network:handoff-bundle
 
 network-deployed-scanner-readiness-report:
@@ -1154,7 +1186,7 @@ security-audit-deps:
 	(cd backend && uv export --frozen --no-dev --no-emit-project --output-file "$$requirements") \
 	  || { rm -f "$$requirements"; exit 1; }; \
 	status=0; \
-	uvx pip-audit@$(PIP_AUDIT_VERSION) -r "$$requirements" --disable-pip $(PIP_AUDIT_IGNORED_VULNS) || status=$$?; \
+	uvx pip-audit@$(PIP_AUDIT_VERSION) -r "$$requirements" --disable-pip || status=$$?; \
 	rm -f "$$requirements"; \
 	exit $$status
 

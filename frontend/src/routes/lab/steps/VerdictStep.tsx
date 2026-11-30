@@ -35,6 +35,7 @@ import {
   residualTone,
   tierRank,
 } from "@/routes/lab/residuals"
+import { scannerOpenTarget } from "@/routes/lab/scanner-open-policy"
 import {
   decisionStateTone,
   trustStatusTone,
@@ -45,7 +46,7 @@ type TrustRow = {
   status: string
   label: string
   message: string | null
-  reason_codes: string[]
+  reason_codes?: string[]
 }
 
 function trustPathRows(decision: ScannerDecisionResponse): TrustRow[] {
@@ -168,6 +169,7 @@ const residualToneStyles: Record<
 // validate `cause` against it, so anything outside the set renders raw rather
 // than as a missing-key string.
 const knownCauses = new Set<ResidualCause>([
+  "unknown-issuer",
   "invalid-signature",
   "issuer-suspended",
   "issuer-revoked",
@@ -178,6 +180,7 @@ const knownCauses = new Set<ResidualCause>([
   "key-window-mismatch",
   "trust-state-unavailable",
   "destination-not-authorized",
+  "policy-unavailable",
   "normalization-failure",
   "policy-invalid",
   "object-not-yet-valid",
@@ -276,11 +279,8 @@ export function VerdictStep({
     ]
   // The open CTA only exists when the verifier itself allows the open and
   // supplied a resolved URL — the button is the decision, never a default.
-  const openUrl = decision
-    ? (decision.destination.final_url ?? decision.destination.display_url)
-    : null
-  const showOpenCta =
-    decision !== null && decision.open_allowed && decisionTone === "green" && openUrl !== null
+  const openUrl = decision ? scannerOpenTarget(decision) : null
+  const showOpenCta = decisionTone === "green" && openUrl !== null
   const chain = decision ? hostChain(decision) : []
   // The residual vector and the family that decided it, computed once: the
   // strip names the family, the card marks its row.
@@ -690,7 +690,7 @@ export function VerdictStep({
                                 <span className="rounded-md border border-white/8 bg-white/3 px-1.5 py-0.5 font-mono text-xs">
                                   {row.status}
                                 </span>
-                                {row.reason_codes.map((code) => (
+                                {row.reason_codes?.map((code) => (
                                   <span
                                     key={code}
                                     className="rounded-md border border-white/8 bg-white/3 px-1.5 py-0.5 font-mono text-xs"

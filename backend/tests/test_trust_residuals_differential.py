@@ -209,12 +209,6 @@ IN_SCOPE: tuple[RuntimeScenario, ...] = (
         "Unsigned benign URL: corpus decoded_payload scanned verbatim.",
     ),
     RuntimeScenario(
-        "C2",
-        "signed_unknown_issuer",
-        _scan_unknown_issuer,
-        "Signed envelope whose certificate_ref has no scanner trust record.",
-    ),
-    RuntimeScenario(
         "C3",
         "verified_issuer",
         lambda client: _demo_scan(client, {}),
@@ -323,6 +317,12 @@ IN_SCOPE: tuple[RuntimeScenario, ...] = (
             },
         ),
         "Low quiet-zone scan image: verified with amber artifact warning.",
+    ),
+    RuntimeScenario(
+        "C15a",
+        "blocked",
+        lambda client: _plain_scan(client, "https://login-bank.example.attacker.test/pay?runtime=blocked"),
+        "Unsigned URL with deterministic demo runtime block; not live threat intelligence.",
     ),
     RuntimeScenario(
         "C15b",
@@ -468,16 +468,15 @@ CYCLE2_TRUST_SCENARIOS: tuple[Cycle2Scenario, ...] = (
 
 # Runtime-expressible cases where the two engines are known to disagree today.
 # Asserted below in dedicated tests so a fix flips them loudly.
-DIVERGENT: dict[str, str] = {
-    "C15a": (
-        "Unsigned payload with a blocking runtime verdict must block in the "
-        "strict profile. The runtime scanner returns 'unverified' for plain "
-        "URLs before ever consulting the runtime-safety provider."
-    ),
-}
+DIVERGENT: dict[str, str] = {}
 
 
 OUT_OF_SCOPE: dict[str, str] = {
+    "C2": (
+        "D2 requires a cryptographically verified signature from an unaccepted issuer. "
+        "The scanner has no separate unaccepted-key verification source. A missing "
+        "local key now yields unverified, not falsely signed-unaccepted-issuer."
+    ),
     "C5": (
         "The corpus supplies an observed, policy-compliant redirect chain, but "
         "the runtime has no live redirect observer. Query-carried fixture "
@@ -515,9 +514,10 @@ OUT_OF_SCOPE: dict[str, str] = {
     ),
     "C13b": "Same PDF overlay fixture as C13a, bounded-offline variant.",
     "C16a": (
-        "Invalid managed-trust claim requires forging a managed envelope; the "
-        "runtime treats payloads that fail envelope decoding as plain-URL "
-        "unverified rather than invalid-claim blocked."
+        "The corpus supplies an invalid managed-claim appraisal. Unsupported or "
+        "malformed carriers are non-openable unverified before crypto, while a "
+        "recognized enrolled envelope with an invalid signature blocks. This suite "
+        "does not construct the same acquired evidence as the corpus case."
     ),
     "C16b": "Reference-testing policy profile has no runtime counterpart.",
     "C19b": "Reference-testing policy profile has no runtime counterpart.",
@@ -648,7 +648,7 @@ def test_cycle2_causes_are_the_closed_cycle2_vocabulary() -> None:
     }
 
 
-def test_c15a_unsigned_runtime_block_diverges(
+def test_c15a_unsigned_runtime_block_prevents_opening(
     client: TestClient, offline: dict[str, Any]
 ) -> None:
     offline_decision = offline["decisions"]["C15a"]
@@ -658,6 +658,14 @@ def test_c15a_unsigned_runtime_block_diverges(
     payload = _plain_scan(
         client, "https://login-bank.example.attacker.test/pay?runtime=blocked"
     )
-    assert payload["decision_state"] == "unverified", DIVERGENT["C15a"]
-    assert runtime_attention(payload) == "neutral"
-    assert runtime_attention(payload) != offline_decision["attention_level"]
+    assert payload["decision_state"] == "blocked"
+    assert payload["open_allowed"] is False
+    assert runtime_attention(payload) == offline_decision["attention_level"]
+
+
+def test_missing_key_is_not_a_replay_of_c2(client: TestClient) -> None:
+    payload = _scan_unknown_issuer(client)
+    assert payload["decision_state"] == "unverified"
+    assert payload["model_decision"]["primary_state"] == "unverified"
+    assert payload["residual_vector"]["issuer_chain"]["cause"] == "unknown-issuer"
+    assert "signature-not-verified" in payload["model_decision"]["reason_codes"]

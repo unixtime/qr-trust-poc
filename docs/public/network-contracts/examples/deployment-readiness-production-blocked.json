@@ -41,7 +41,7 @@
       "title": "Backup and restore automation",
       "status": "block",
       "evidence": "Restore automation is not documented.",
-      "remediation": "Add backup execution, restore drill, and rollback ownership before production deployment."
+      "remediation": "Document restore automation and attach a validated production-candidate packet from the target deployment."
     },
     {
       "id": "packaged_deployment_ownership",
@@ -49,7 +49,7 @@
       "title": "Packaged deployment ownership",
       "status": "block",
       "evidence": "Packaged deployment ownership is not documented.",
-      "remediation": "Assign owners for deployable artifacts, image provenance, release approval, environment promotion, and rollback before production deployment."
+      "remediation": "Document deployment ownership and attach a validated production-candidate approval packet from the target deployment."
     },
     {
       "id": "nats_propagation",

@@ -2,20 +2,18 @@ import { createHash } from "node:crypto"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, relative } from "node:path"
 import { fileURLToPath } from "node:url"
+import { requireProductionEvidenceIndexPath } from "./production-evidence-index-input.js"
 
 import { Console, Effect } from "effect"
 
 import {
   assertOperatorEvidenceIndex,
-  assertProductionEvidenceCollectionTemplate,
-  assertProductionEvidenceCollectionTemplateMatches,
-  assertProductionEvidenceGapReport,
-  assertProductionEvidenceGapReportMatches,
-  assertProductionEvidenceRequirements,
+  assertProductionEvidenceIntakeReportMatches,
   type DeploymentReadinessBundle,
   type OperatorEvidenceIndex,
   type ProductionEvidenceCollectionTemplate,
   type ProductionEvidenceGapReport,
+  type ProductionEvidenceIntakeReport,
   type ProductionEvidenceRequirements,
   type ReferenceNetworkAdoptionStageGate,
 } from "../index.js"
@@ -54,12 +52,6 @@ const DEFAULT_OPERATOR_EVIDENCE_INDEX_PACKET = fileURLToPath(
     import.meta.url,
   ),
 )
-const DEFAULT_PRODUCTION_OPERATOR_EVIDENCE_INDEX_PACKET = fileURLToPath(
-  new URL(
-    "../../../docs/public/network-contracts/examples/operator-evidence-index-production-candidate.json",
-    import.meta.url,
-  ),
-)
 const DEFAULT_PRODUCTION_EVIDENCE_REQUIREMENTS_JSON = fileURLToPath(
   new URL(
     "../../../docs/public/network-contracts/examples/production-evidence-requirements-reference.json",
@@ -84,6 +76,9 @@ const DEFAULT_PRODUCTION_EVIDENCE_GAP_JSON = fileURLToPath(
 const DEFAULT_PRODUCTION_EVIDENCE_GAP_MARKDOWN = fileURLToPath(
   new URL("../../../local/production-evidence-gap-report.md", import.meta.url),
 )
+const DEFAULT_PRODUCTION_EVIDENCE_INTAKE_JSON = fileURLToPath(
+  new URL("../../../local/production-evidence-intake-report.json", import.meta.url),
+)
 
 const HANDOFF_FILE_ROLES = [
   "adoption_stage_json_report",
@@ -100,6 +95,7 @@ const HANDOFF_FILE_ROLES = [
   "production_evidence_collection_template_markdown",
   "production_evidence_gap_json_report",
   "production_evidence_gap_markdown_report",
+  "production_evidence_intake_json_report",
 ] as const
 
 type HandoffFileRole = (typeof HANDOFF_FILE_ROLES)[number]
@@ -107,6 +103,10 @@ type HandoffFileRole = (typeof HANDOFF_FILE_ROLES)[number]
 interface HandoffFileSource {
   readonly role: HandoffFileRole
   readonly path: string
+}
+
+interface HandoffFileInput extends HandoffFileSource {
+  readonly content: Buffer
 }
 
 interface HandoffFile {
@@ -118,9 +118,13 @@ interface HandoffFile {
 
 interface ReferenceNetworkHandoffBundle {
   readonly artifact_type: "reference_network_handoff_bundle"
-  readonly schema_version: "2026-05-22"
+  readonly schema_version: "2026-11-20"
   readonly generated_at: string
   readonly bundle_role: "reference_network_stage_and_readiness_handoff"
+  readonly status:
+    | "reference_review"
+    | "blocked_for_production_evidence_review"
+    | "ready_for_production_evidence_review"
   readonly adoption: {
     readonly stage: ReferenceNetworkAdoptionStageGate["stage"]
     readonly stage_name: ReferenceNetworkAdoptionStageGate["stage_name"]
@@ -134,6 +138,10 @@ interface ReferenceNetworkHandoffBundle {
     ]
   }
   readonly readiness: DeploymentReadinessBundle["report"]
+  readonly production_evidence_intake: Pick<
+    ProductionEvidenceIntakeReport,
+    "status" | "requirements_id" | "operator_evidence_index_id" | "summary"
+  >
   readonly files: ReadonlyArray<HandoffFile>
   readonly review_notes: ReadonlyArray<string>
 }
@@ -151,26 +159,23 @@ const program = Effect.gen(function* () {
     ?? DEFAULT_OPERATOR_EVIDENCE_INDEX_PACKET
   const productionOperatorEvidenceIndexPath =
     process.env
-      .QRTRUST_REFERENCE_HANDOFF_PRODUCTION_OPERATOR_EVIDENCE_INDEX_PACKET
-    ?? DEFAULT_PRODUCTION_OPERATOR_EVIDENCE_INDEX_PACKET
+      .QRTRUST_REFERENCE_HANDOFF_PRODUCTION_OPERATOR_EVIDENCE_INDEX_PACKET?.trim()
+    || requireProductionEvidenceIndexPath()
   const productionEvidenceRequirementsPath =
     process.env.QRTRUST_REFERENCE_HANDOFF_PRODUCTION_EVIDENCE_REQUIREMENTS_JSON
+    ?? process.env.QRTRUST_PRODUCTION_EVIDENCE_REQUIREMENTS_JSON
     ?? DEFAULT_PRODUCTION_EVIDENCE_REQUIREMENTS_JSON
   const productionEvidenceCollectionTemplatePath =
     process.env
       .QRTRUST_REFERENCE_HANDOFF_PRODUCTION_EVIDENCE_COLLECTION_TEMPLATE_JSON
+    ?? process.env.QRTRUST_PRODUCTION_EVIDENCE_COLLECTION_TEMPLATE_JSON
     ?? DEFAULT_PRODUCTION_EVIDENCE_COLLECTION_TEMPLATE_JSON
   const productionEvidenceGapPath =
     process.env.QRTRUST_REFERENCE_HANDOFF_PRODUCTION_EVIDENCE_GAP_JSON
+    ?? process.env.QRTRUST_PRODUCTION_EVIDENCE_GAP_JSON
     ?? DEFAULT_PRODUCTION_EVIDENCE_GAP_JSON
 
-  const adoption = readAdoptionStageGate(adoptionReportPath)
-  const readiness = readDeploymentReadinessBundle(readinessBundlePath)
-  assertCompatibleClaims(adoption, readiness)
-
   const bundle = makeReferenceNetworkHandoffBundle({
-    adoption,
-    readiness,
     generatedAt:
       process.env.QRTRUST_REFERENCE_HANDOFF_GENERATED_AT
       ?? new Date().toISOString(),
@@ -228,6 +233,7 @@ const program = Effect.gen(function* () {
         role: "production_evidence_collection_template_markdown",
         path: process.env
           .QRTRUST_REFERENCE_HANDOFF_PRODUCTION_EVIDENCE_COLLECTION_TEMPLATE_MD
+          ?? process.env.QRTRUST_PRODUCTION_EVIDENCE_COLLECTION_TEMPLATE_MD
           ?? DEFAULT_PRODUCTION_EVIDENCE_COLLECTION_TEMPLATE_MARKDOWN,
       },
       {
@@ -237,7 +243,13 @@ const program = Effect.gen(function* () {
       {
         role: "production_evidence_gap_markdown_report",
         path: process.env.QRTRUST_REFERENCE_HANDOFF_PRODUCTION_EVIDENCE_GAP_MD
+          ?? process.env.QRTRUST_PRODUCTION_EVIDENCE_GAP_MD
           ?? DEFAULT_PRODUCTION_EVIDENCE_GAP_MARKDOWN,
+      },
+      {
+        role: "production_evidence_intake_json_report",
+        path: process.env.QRTRUST_PRODUCTION_EVIDENCE_INTAKE_JSON
+          ?? DEFAULT_PRODUCTION_EVIDENCE_INTAKE_JSON,
       },
     ],
   })
@@ -246,10 +258,13 @@ const program = Effect.gen(function* () {
   yield* Console.log(
     JSON.stringify(
       {
-        status: bundle.adoption.status,
+        status: bundle.status,
+        adoption_status: bundle.adoption.status,
         stage: bundle.adoption.stage_name,
         claim_mode: bundle.adoption.claim_mode,
         readiness: bundle.readiness.status,
+        evidence_intake: bundle.production_evidence_intake.status,
+        evidence_intake_blockers: bundle.production_evidence_intake.summary.blockers,
         files: bundle.files.length,
         output: outputPath,
       },
@@ -260,8 +275,6 @@ const program = Effect.gen(function* () {
 })
 
 interface ReferenceNetworkHandoffBundleConfig {
-  readonly adoption: ReferenceNetworkAdoptionStageGate
-  readonly readiness: DeploymentReadinessBundle
   readonly generatedAt: string
   readonly files: ReadonlyArray<HandoffFileSource>
 }
@@ -269,34 +282,46 @@ interface ReferenceNetworkHandoffBundleConfig {
 const makeReferenceNetworkHandoffBundle = (
   config: ReferenceNetworkHandoffBundleConfig,
 ): ReferenceNetworkHandoffBundle => {
-  const files = config.files.map((file) => fingerprintFile(file))
+  const inputs = config.files.map((file) => ({ ...file, content: readFileSync(file.path) }))
+  const files = inputs.map(fingerprintFile)
   assertRequiredRoles(files)
-  assertProductionEvidenceHandoffConsistency(config.files)
+  const adoption = readAdoptionStageGate(requireSource(inputs, "adoption_stage_json_report"))
+  const readiness = readDeploymentReadinessBundle(requireSource(inputs, "deployment_readiness_bundle"))
+  assertCompatibleClaims(adoption, readiness)
+  assertReadinessReportFingerprints(readiness, files)
+  const intake = validateProductionEvidenceIntake(inputs)
 
   return {
     artifact_type: "reference_network_handoff_bundle",
-    schema_version: "2026-05-22",
+    schema_version: "2026-11-20",
     generated_at: config.generatedAt,
     bundle_role: "reference_network_stage_and_readiness_handoff",
+    status: handoffStatus(adoption, intake),
     adoption: {
-      stage: config.adoption.stage,
-      stage_name: config.adoption.stage_name,
-      claim_mode: config.adoption.claim_mode,
-      status: config.adoption.status,
-      blocking_boundaries: config.adoption.blocking_boundaries,
-      warning_boundaries: config.adoption.warning_boundaries,
+      stage: adoption.stage,
+      stage_name: adoption.stage_name,
+      claim_mode: adoption.claim_mode,
+      status: adoption.status,
+      blocking_boundaries: adoption.blocking_boundaries,
+      warning_boundaries: adoption.warning_boundaries,
     },
-    readiness: config.readiness.report,
+    readiness: readiness.report,
+    production_evidence_intake: {
+      status: intake.status,
+      requirements_id: intake.requirements_id,
+      operator_evidence_index_id: intake.operator_evidence_index_id,
+      summary: intake.summary,
+    },
     files,
-    review_notes: makeReviewNotes(config.adoption, config.readiness),
+    review_notes: makeReviewNotes(intake),
   }
 }
 
-const readAdoptionStageGate = (path: string): ReferenceNetworkAdoptionStageGate => {
-  const parsed: unknown = JSON.parse(readFileSync(path, "utf8"))
+const readAdoptionStageGate = (file: HandoffFileInput): ReferenceNetworkAdoptionStageGate => {
+  const parsed = readJsonFile<unknown>(file)
   if (!isAdoptionStageGate(parsed)) {
     throw new Error(
-      `Reference handoff expected an adoption-stage report JSON object at ${path}`,
+      `Reference handoff expected an adoption-stage report JSON object at ${file.path}`,
     )
   }
 
@@ -304,12 +329,12 @@ const readAdoptionStageGate = (path: string): ReferenceNetworkAdoptionStageGate 
 }
 
 const readDeploymentReadinessBundle = (
-  path: string,
+  file: HandoffFileInput,
 ): DeploymentReadinessBundle => {
-  const parsed: unknown = JSON.parse(readFileSync(path, "utf8"))
+  const parsed = readJsonFile<unknown>(file)
   if (!isDeploymentReadinessBundle(parsed)) {
     throw new Error(
-      `Reference handoff expected a deployment-readiness bundle JSON object at ${path}`,
+      `Reference handoff expected a deployment-readiness bundle JSON object at ${file.path}`,
     )
   }
 
@@ -364,115 +389,75 @@ const assertCompatibleClaims = (
   }
 }
 
-const fingerprintFile = (file: HandoffFileSource): HandoffFile => {
-  const content = readFileSync(file.path)
-  validateHandoffFileContent(file, content.toString("utf8"))
+const fingerprintFile = (file: HandoffFileInput): HandoffFile => ({
+  role: file.role,
+  path: normalizePath(relative(ROOT_DIR, file.path)),
+  sha256: createHash("sha256").update(file.content).digest("hex"),
+  bytes: file.content.byteLength,
+})
 
-  return {
-    role: file.role,
-    path: normalizePath(relative(ROOT_DIR, file.path)),
-    sha256: createHash("sha256").update(content).digest("hex"),
-    bytes: content.byteLength,
-  }
-}
-
-const validateHandoffFileContent = (
-  file: HandoffFileSource,
-  content: string,
+const assertReadinessReportFingerprints = (
+  bundle: DeploymentReadinessBundle,
+  files: ReadonlyArray<HandoffFile>,
 ): void => {
-  if (
-    file.role === "operator_evidence_index_packet" ||
-    file.role === "production_operator_evidence_index_packet"
-  ) {
-    const parsed: unknown = JSON.parse(content)
-    assertOperatorEvidenceIndex(parsed as OperatorEvidenceIndex)
+  for (const format of ["json", "markdown"] as const) {
+    const attached = files.find((file) => file.role === `deployment_readiness_${format}_report`)
+    const expected = bundle.files.filter((file) => file.role === `readiness_${format}_report`)
     if (
-      file.role === "production_operator_evidence_index_packet" &&
-      (parsed as OperatorEvidenceIndex).claim_mode !== "production_candidate"
+      !attached || expected.length !== 1
+      || attached.sha256 !== expected[0]?.sha256 || attached.bytes !== expected[0]?.bytes
     ) {
-      throw new Error(
-        "Reference handoff production operator evidence index packet must use claim_mode production_candidate",
-      )
+      throw new Error(`Reference handoff readiness ${format} report does not match the readiness bundle.`)
     }
-    return
-  }
-
-  if (file.role === "production_evidence_requirements_json") {
-    const parsed: unknown = JSON.parse(content)
-    assertProductionEvidenceRequirements(parsed as ProductionEvidenceRequirements)
-    return
-  }
-
-  if (file.role === "production_evidence_collection_template_json") {
-    const parsed: unknown = JSON.parse(content)
-    assertProductionEvidenceCollectionTemplate(
-      parsed as ProductionEvidenceCollectionTemplate,
-    )
-    return
-  }
-
-  if (file.role === "production_evidence_gap_json_report") {
-    const parsed: unknown = JSON.parse(content)
-    assertProductionEvidenceGapReport(parsed as ProductionEvidenceGapReport)
   }
 }
 
-const assertProductionEvidenceHandoffConsistency = (
-  files: ReadonlyArray<HandoffFileSource>,
-): void => {
-  const requirementsPath = requiredSourcePath(
-    files,
-    "production_evidence_requirements_json",
+const validateProductionEvidenceIntake = (
+  files: ReadonlyArray<HandoffFileInput>,
+): ProductionEvidenceIntakeReport => {
+  assertOperatorEvidenceIndex(readJsonFile<OperatorEvidenceIndex>(
+    requireSource(files, "operator_evidence_index_packet"),
+  ))
+  const operatorEvidenceIndex = readJsonFile<OperatorEvidenceIndex>(
+    requireSource(files, "production_operator_evidence_index_packet"),
   )
-  const gapReportPath = requiredSourcePath(
-    files,
-    "production_evidence_gap_json_report",
+  assertOperatorEvidenceIndex(operatorEvidenceIndex)
+  if (operatorEvidenceIndex.claim_mode !== "production_candidate") {
+    throw new Error("Reference handoff production operator evidence index packet must use claim_mode production_candidate")
+  }
+  const report = readJsonFile<ProductionEvidenceIntakeReport>(
+    requireSource(files, "production_evidence_intake_json_report"),
   )
-  const collectionTemplatePath = requiredSourcePath(
-    files,
-    "production_evidence_collection_template_json",
-  )
-  const productionIndexPath = requiredSourcePath(
-    files,
-    "production_operator_evidence_index_packet",
-  )
-
-  const requirements = readJsonFile<ProductionEvidenceRequirements>(
-    requirementsPath,
-  )
-  const collectionTemplate = readJsonFile<ProductionEvidenceCollectionTemplate>(
-    collectionTemplatePath,
-  )
-  const gapReport = readJsonFile<ProductionEvidenceGapReport>(gapReportPath)
-  const productionIndex = readJsonFile<OperatorEvidenceIndex>(
-    productionIndexPath,
-  )
-
-  assertProductionEvidenceCollectionTemplateMatches(
-    collectionTemplate,
-    requirements,
-  )
-  assertProductionEvidenceGapReportMatches(
-    gapReport,
-    requirements,
-    productionIndex,
-  )
+  assertProductionEvidenceIntakeReportMatches(report, {
+    generatedAt: report.generated_at,
+    operatorEvidenceIndex,
+    requirements: readJsonFile<ProductionEvidenceRequirements>(
+      requireSource(files, "production_evidence_requirements_json"),
+    ),
+    collectionTemplate: readJsonFile<ProductionEvidenceCollectionTemplate>(
+      requireSource(files, "production_evidence_collection_template_json"),
+    ),
+    gapReport: readJsonFile<ProductionEvidenceGapReport>(
+      requireSource(files, "production_evidence_gap_json_report"),
+    ),
+  })
+  return report
 }
 
-const requiredSourcePath = (
-  files: ReadonlyArray<HandoffFileSource>,
+const requireSource = (
+  files: ReadonlyArray<HandoffFileInput>,
   role: HandoffFileRole,
-): string => {
+): HandoffFileInput => {
   const match = files.find((file) => file.role === role)
   if (!match) {
     throw new Error(`Reference handoff bundle is missing required role ${role}`)
   }
 
-  return match.path
+  return match
 }
 
-const readJsonFile = <T>(path: string): T =>
-  JSON.parse(readFileSync(path, "utf8")) as T
+const readJsonFile = <T>(input: HandoffFileInput): T =>
+  JSON.parse(input.content.toString("utf8")) as T
 
 const assertRequiredRoles = (files: ReadonlyArray<HandoffFile>): void => {
   const roles = new Set(files.map((file) => file.role))
@@ -484,25 +469,33 @@ const assertRequiredRoles = (files: ReadonlyArray<HandoffFile>): void => {
   }
 }
 
-const makeReviewNotes = (
+const handoffStatus = (
   adoption: ReferenceNetworkAdoptionStageGate,
-  readiness: DeploymentReadinessBundle,
+  intake: ProductionEvidenceIntakeReport,
+): ReferenceNetworkHandoffBundle["status"] => {
+  if (adoption.claim_mode === "reference_only") {
+    return "reference_review"
+  }
+  return adoption.claim_mode === "production_candidate"
+    && adoption.status === "ready_for_production_candidate"
+    && intake.status === "accepted_for_review"
+    ? "ready_for_production_evidence_review"
+    : "blocked_for_production_evidence_review"
+}
+
+const makeReviewNotes = (
+  intake: ProductionEvidenceIntakeReport,
 ): ReadonlyArray<string> => {
   const notes = [
     "The adoption-stage report and deployment-readiness bundle are separate claims and should be reviewed together.",
     "The handoff fingerprints public-safe reports and evidence indexes; operator-owned production evidence must remain outside the public repository.",
     "The production evidence collection template is a checklist for operators; placeholder refs are not proof.",
-    "The production evidence gap report identifies missing operator-owned ops:// refs; it is an audit aid, not production evidence.",
+    "The production evidence gap report identifies missing operator-owned ops:// refs.",
   ]
 
-  if (
-    adoption.claim_mode === "production_candidate"
-    && readiness.report.status === "ready_for_production_drill"
-  ) {
-    notes.push(
-      "This handoff is suitable for a production-drill review, not for claiming a live ecosystem deployment.",
-    )
-  }
+  notes.push(intake.status === "blocked"
+    ? "Resolve the intake blockers before submitting evidence for production review."
+    : "Human release approval is required before production deployment.")
 
   return notes
 }

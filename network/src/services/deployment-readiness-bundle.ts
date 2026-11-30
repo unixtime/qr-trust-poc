@@ -26,10 +26,12 @@ import {
 } from "./worker-operations-evidence.js"
 import {
   assertRestoreAutomationEvidencePacket,
+  restoreAutomationPacketSha256,
   type RestoreAutomationEvidencePacket,
 } from "./restore-automation-evidence.js"
 import {
   assertPackagedDeploymentApprovalEvidencePacket,
+  packagedDeploymentApprovalPacketSha256,
   type PackagedDeploymentApprovalEvidencePacket,
 } from "./packaged-deployment-approval-evidence.js"
 import {
@@ -111,10 +113,26 @@ const DEPLOYMENT_READINESS_CHECK_ID_SET = new Set<string>(
 export const makeDeploymentReadinessBundle = (
   config: DeploymentReadinessBundleConfig,
 ): DeploymentReadinessBundle => {
-  const report = readDeploymentReadinessReport(config.reportJsonPath)
-  const files = config.files.map((file) => fingerprintFile(config.rootDir, file))
+  const reportContent = readFileSync(config.reportJsonPath)
+  const report = parseDeploymentReadinessReport(reportContent, config.reportJsonPath)
+  assertRequiredRoles(config.files)
+  const packetDigests = {
+    restore_automation_evidence_packet: requireProductionPacketDigest(
+      report, config.files, "restore_automation", "restore_automation_evidence_packet",
+    ),
+    packaged_deployment_approval_evidence_packet: requireProductionPacketDigest(
+      report, config.files, "packaged_deployment_ownership", "packaged_deployment_approval_evidence_packet",
+    ),
+  }
+  const files = config.files.map((file) => fingerprintFile(config.rootDir, file, packetDigests))
+  const bundledReports = files.filter((file) => file.role === "readiness_json_report")
+  if (
+    bundledReports.length !== 1
+    || bundledReports[0]?.sha256 !== createHash("sha256").update(reportContent).digest("hex")
+  ) {
+    throw new Error("The bundled readiness JSON must match the report used to validate evidence.")
+  }
 
-  assertRequiredRoles(files)
   assertProductionEvidenceMapCoverage(report, config.files)
 
   return {
@@ -132,8 +150,33 @@ export const makeDeploymentReadinessBundle = (
   }
 }
 
-const readDeploymentReadinessReport = (path: string): DeploymentReadinessReport => {
-  const parsed: unknown = JSON.parse(readFileSync(path, "utf8"))
+const requireProductionPacketDigest = (
+  report: DeploymentReadinessReport,
+  files: ReadonlyArray<DeploymentReadinessBundleFileSource>,
+  checkId: DeploymentReadinessCheckId,
+  role: DeploymentReadinessBundleFileRole,
+): string | undefined => {
+  const check = report.checks.find((entry) => entry.id === checkId)
+  if (report.mode !== "production" || (
+    report.status !== "ready_for_production_drill" && check?.status !== "pass"
+  )) {
+    return undefined
+  }
+  if (
+    check?.status !== "pass"
+    || typeof check.evidence_packet_sha256 !== "string"
+    || !/^[a-f0-9]{64}$/.test(check.evidence_packet_sha256)
+    || files.filter((file) => file.role === role).length !== 1
+  ) {
+    throw new Error(`Production readiness check ${checkId} requires one bound ${role}.`)
+  }
+  return check.evidence_packet_sha256
+}
+
+type BoundPacketDigests = Partial<Record<DeploymentReadinessBundleFileRole, string | undefined>>
+
+const parseDeploymentReadinessReport = (content: Buffer, path: string): DeploymentReadinessReport => {
+  const parsed: unknown = JSON.parse(content.toString("utf8"))
   if (!isDeploymentReadinessReport(parsed)) {
     throw new Error(
       `Deployment readiness bundle expected a readiness report JSON object at ${path}`,
@@ -151,8 +194,12 @@ const isDeploymentReadinessReport = (
   }
 
   return value.artifact_type === "deployment_readiness_report"
-    && (value.mode === "reference" || value.mode === "production")
-    && typeof value.status === "string"
+    && (
+      (value.mode === "reference" && value.status === "ready_for_reference_drill") ||
+      (value.mode === "production" && (
+        value.status === "blocked_for_production" || value.status === "ready_for_production_drill"
+      ))
+    )
     && Array.isArray(value.blocking_checks)
     && Array.isArray(value.warning_checks)
     && Array.isArray(value.checks)
@@ -161,9 +208,10 @@ const isDeploymentReadinessReport = (
 const fingerprintFile = (
   rootDir: string,
   file: DeploymentReadinessBundleFileSource,
+  packetDigests: BoundPacketDigests,
 ): DeploymentReadinessBundleFile => {
   const content = readFileSync(file.path)
-  assertRoleSpecificContent(file, content)
+  assertRoleSpecificContent(file, content, packetDigests[file.role])
 
   return {
     role: file.role,
@@ -176,6 +224,7 @@ const fingerprintFile = (
 const assertRoleSpecificContent = (
   file: DeploymentReadinessBundleFileSource,
   content: Buffer,
+  expectedPacketSha256: string | undefined,
 ): void => {
   if (file.role === "scanner_fleet_evidence_packet") {
     assertScannerFleetEvidencePacketContent(file, content)
@@ -193,12 +242,12 @@ const assertRoleSpecificContent = (
   }
 
   if (file.role === "restore_automation_evidence_packet") {
-    assertRestoreAutomationEvidencePacketContent(file, content)
+    assertRestoreAutomationEvidencePacketContent(file, content, expectedPacketSha256)
     return
   }
 
   if (file.role === "packaged_deployment_approval_evidence_packet") {
-    assertPackagedDeploymentApprovalEvidencePacketContent(file, content)
+    assertPackagedDeploymentApprovalEvidencePacketContent(file, content, expectedPacketSha256)
     return
   }
 
@@ -306,6 +355,7 @@ const assertWorkerOperationsEvidencePacketContent = (
 const assertRestoreAutomationEvidencePacketContent = (
   file: DeploymentReadinessBundleFileSource,
   content: Buffer,
+  expectedSha256: string | undefined,
 ): void => {
   const parsed = parseJson(
     content.toString("utf8"),
@@ -331,11 +381,17 @@ const assertRestoreAutomationEvidencePacketContent = (
       `Deployment readiness bundle restore_automation_evidence_packet failed semantic validation at ${file.path}: ${message}`,
     )
   }
+  if (expectedSha256 && (
+    parsed.claim_mode !== "production_candidate" || restoreAutomationPacketSha256(parsed) !== expectedSha256
+  )) {
+    throw new Error("The bundled production restore evidence packet does not match the readiness report.")
+  }
 }
 
 const assertPackagedDeploymentApprovalEvidencePacketContent = (
   file: DeploymentReadinessBundleFileSource,
   content: Buffer,
+  expectedSha256: string | undefined,
 ): void => {
   const parsed = parseJson(
     content.toString("utf8"),
@@ -360,6 +416,12 @@ const assertPackagedDeploymentApprovalEvidencePacketContent = (
     throw new Error(
       `Deployment readiness bundle packaged_deployment_approval_evidence_packet failed semantic validation at ${file.path}: ${message}`,
     )
+  }
+  if (expectedSha256 && (
+    parsed.claim_mode !== "production_candidate"
+    || packagedDeploymentApprovalPacketSha256(parsed) !== expectedSha256
+  )) {
+    throw new Error("The bundled production packaged deployment approval packet does not match the readiness report.")
   }
 }
 
@@ -471,7 +533,7 @@ const parseJson = (
 }
 
 const assertRequiredRoles = (
-  files: ReadonlyArray<DeploymentReadinessBundleFile>,
+  files: ReadonlyArray<Pick<DeploymentReadinessBundleFile, "role">>,
 ): void => {
   const roles = new Set(files.map((file) => file.role))
   const missing = DEPLOYMENT_READINESS_BUNDLE_FILE_ROLES.filter(

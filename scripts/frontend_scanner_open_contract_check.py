@@ -8,6 +8,7 @@ from pathlib import Path
 FRONTEND_SRC = Path("frontend/src")
 CONTROLLER_PATH = FRONTEND_SRC / "routes/lab/useLabController.ts"
 WORKBENCH_PATH = FRONTEND_SRC / "routes/lab/components/ScanWorkbenchSection.tsx"
+VERDICT_PATH = FRONTEND_SRC / "routes/lab/steps/VerdictStep.tsx"
 
 
 def fail(message: str) -> None:
@@ -86,12 +87,8 @@ def require_count(body: str, needle: str, count: int, label: str) -> None:
 
 
 def check_no_unapproved_navigation() -> None:
-    # One file, deliberately. openScannerDestination is the only sanctioned way
-    # to leave the app, because it is the only place the hold gate and the UX
-    # telemetry are wired in. verifier-client.ts used to be allowed here too,
-    # for a QR-display popup that turned out to have no callers at all; it was
-    # removed rather than kept on the allowlist, since an entry nothing needs is
-    # just a hole a future window.open can slip through unreviewed.
+    # Programmatic navigation goes through the controller. The verdict's link
+    # also checks the shared scanner policy before it exposes an href.
     allowed_window_open_files = {CONTROLLER_PATH}
 
     for path in FRONTEND_SRC.rglob("*"):
@@ -121,10 +118,16 @@ def check_open_controller_contract() -> None:
     require_ordered(
         open_body,
         "openScannerDestination",
-        "scannerDestinationUrl(decision)",
+        "if (scannerDecisionRef.current !== decision) return",
+        "scannerOpenTarget(decision, elapsedMs)",
         'recordScannerUxEvent("cancel", decision, elapsedMs)',
-        'window.open(destinationUrl, "_blank", "noopener,noreferrer")',
+        'window.open("about:blank", "_blank")',
         'recordScannerUxEvent("cancel", decision, elapsedMs)',
+        "popup.opener = null",
+        "link.href = destinationUrl",
+        'link.target = "_self"',
+        'link.rel = "noreferrer"',
+        "link.click()",
         'recordScannerUxEvent("open", decision, elapsedMs)',
         "rememberScannerKnownHost(destinationUrl)",
     )
@@ -133,6 +136,7 @@ def check_open_controller_contract() -> None:
     require_ordered(
         hold_body,
         "completeScannerHold",
+        "if (scannerDecisionRef.current !== decision) return",
         'recordScannerUxEvent("hold_complete", decision, elapsedMs)',
         "openScannerDestination(decision, elapsedMs)",
     )
@@ -152,8 +156,68 @@ def check_open_controller_contract() -> None:
     )
 
 
+def check_decision_replacement_contract() -> None:
+    source = read(CONTROLLER_PATH)
+    require_ordered(
+        extract_function(source, "invalidateScannerDecision"),
+        "invalidateScannerDecision",
+        "decisionRequestRef.current?.abort()",
+        "scannerDecisionRef.current = null",
+        "setScannerDecision(null)",
+    )
+    require_contains(
+        extract_function(source, "stageScannedPayload"),
+        "invalidateScannerDecision()",
+        "stageScannedPayload",
+    )
+    require_ordered(
+        extract_function(source, "runScannerDecision"),
+        "runScannerDecision",
+        "signal = startDecisionRequest().signal",
+        "if (signal.aborted) return",
+        "if (signal.aborted || response === null) return",
+        "scannerDecisionRef.current = response",
+        "setScannerDecision(response)",
+    )
+    require_ordered(
+        extract_function(source, "handleImageSelection"),
+        "handleImageSelection",
+        "const { signal } = startDecisionRequest()",
+        'setScannedPayload("")',
+        "await fileToBase64(file)",
+        "decodeImageBase64ThroughVerifier(imageBase64, signal)",
+        "if (signal.aborted) return",
+        "setScannedPayload(decodedPayload)",
+        "runScannerDecision({",
+        "signal,",
+    )
+    require_ordered(
+        extract_function(source, "startCamera"),
+        "startCamera",
+        "const request = startDecisionRequest()",
+        "cameraRequestRef.current = request",
+        'setScannedPayload("")',
+        "await navigator.mediaDevices.getUserMedia(",
+        "if (signal.aborted)",
+        "stream.getTracks().forEach((track) => track.stop())",
+        "streamRef.current = stream",
+    )
+    require_ordered(
+        extract_function(source, "scanCameraFrame"),
+        "scanCameraFrame",
+        "await decodeCurrentCameraFrame(signal)",
+        "if (signal.aborted) return",
+        "setScannedPayload(qrPayload)",
+        "cameraRequestRef.current = null",
+        "stopCamera({ preserveMessage: true })",
+        "runScannerDecision({",
+        "signal,",
+    )
+
+
 def check_workbench_hold_gate_contract() -> None:
     source = read(WORKBENCH_PATH)
+    require_contains(source, "scannerOpenTarget(decision, holdMs)", "ScannerDecisionPanel")
     require_count(
         source,
         "onOpenDestination(decision)",
@@ -172,10 +236,23 @@ def check_workbench_hold_gate_contract() -> None:
     )
 
 
+def check_verdict_link_contract() -> None:
+    require_ordered(
+        read(VERDICT_PATH),
+        "VerdictStep open link",
+        "scannerOpenTarget(decision)",
+        "openUrl !== null",
+        "showOpenCta ? (",
+        "href={openUrl ?? undefined}",
+    )
+
+
 def main() -> None:
     check_no_unapproved_navigation()
     check_open_controller_contract()
+    check_decision_replacement_contract()
     check_workbench_hold_gate_contract()
+    check_verdict_link_contract()
     print("React lab scanner open contract passed")
 
 

@@ -48,8 +48,23 @@ export const SCANNER_FLEET_REQUIRED_FIXTURES = [
   },
 ] as const satisfies ReadonlyArray<ScannerFleetFixture>
 
+export const OBSERVED_SCANNER_NAVIGATION = "observed-navigation-v1"
+
+const OBSERVED_REDIRECT_FIXTURE = {
+  fixture_id: "red_redirect_destination_unverified",
+  expected_color: "red",
+  expected_state: "unknown",
+} as const satisfies ScannerFleetFixture
+
+const OBSERVED_SCANNER_FLEET_FIXTURES = SCANNER_FLEET_REQUIRED_FIXTURES.map(
+  (fixture) => fixture.fixture_id === "red_resolver_final_target_mismatch"
+    ? OBSERVED_REDIRECT_FIXTURE
+    : fixture,
+)
+
 export type ScannerFleetRequiredFixtureId =
-  (typeof SCANNER_FLEET_REQUIRED_FIXTURES)[number]["fixture_id"]
+  (typeof OBSERVED_SCANNER_FLEET_FIXTURES)[number]["fixture_id"]
+  | "red_resolver_final_target_mismatch"
 
 export interface ScannerFleetApp {
   readonly name: string
@@ -115,6 +130,7 @@ export interface ScannerFleetPrivacyPosture {
 
 export interface ScannerFleetEvidencePacket {
   readonly artifact_type: "scanner_fleet_evidence_packet"
+  readonly capture_semantics?: typeof OBSERVED_SCANNER_NAVIGATION
   readonly packet_id: string
   readonly generated_at: string
   readonly scanner_app: ScannerFleetApp
@@ -127,6 +143,7 @@ export interface ScannerFleetEvidencePacket {
 }
 
 export interface ScannerFleetEvidencePacketConfig {
+  readonly captureSemantics?: typeof OBSERVED_SCANNER_NAVIGATION
   readonly packetId: string
   readonly generatedAt: string
   readonly scannerApp: ScannerFleetApp
@@ -144,10 +161,15 @@ export const makeScannerFleetEvidencePacket = (
   config: ScannerFleetEvidencePacketConfig,
 ): ScannerFleetEvidencePacket => {
   const fixtureMatrix =
-    config.fixtureMatrix ?? SCANNER_FLEET_REQUIRED_FIXTURES
+    config.fixtureMatrix ?? (config.captureSemantics === OBSERVED_SCANNER_NAVIGATION
+      ? OBSERVED_SCANNER_FLEET_FIXTURES
+      : SCANNER_FLEET_REQUIRED_FIXTURES)
 
   const packet: ScannerFleetEvidencePacket = {
     artifact_type: "scanner_fleet_evidence_packet",
+    ...(config.captureSemantics === undefined
+      ? {}
+      : { capture_semantics: config.captureSemantics }),
     packet_id: config.packetId,
     generated_at: config.generatedAt,
     scanner_app: config.scannerApp,
@@ -168,6 +190,10 @@ export const makeScannerFleetEvidencePacket = (
 export const assertScannerFleetEvidencePacket = (
   packet: ScannerFleetEvidencePacket,
 ): void => {
+  const observed = packet.capture_semantics === OBSERVED_SCANNER_NAVIGATION
+  if (packet.capture_semantics !== undefined && !observed) {
+    throw new Error("Unsupported scanner fleet capture semantics")
+  }
   assertFingerprint(
     packet.active_verifier_profile.profile_fingerprint,
     "active verifier profile fingerprint",
@@ -185,10 +211,23 @@ export const assertScannerFleetEvidencePacket = (
   )
   const rowsByFixture = groupRowsByFixture(packet.evidence_rows)
 
-  for (const requiredFixture of SCANNER_FLEET_REQUIRED_FIXTURES) {
-    if (!fixturesById.has(requiredFixture.fixture_id)) {
+  const requiredFixtures = observed
+    ? OBSERVED_SCANNER_FLEET_FIXTURES
+    : SCANNER_FLEET_REQUIRED_FIXTURES
+  if (observed && fixturesById.size !== packet.fixture_matrix.length) {
+    throw new Error("Observed scanner fleet evidence has duplicate fixture ids")
+  }
+  for (const requiredFixture of requiredFixtures) {
+    const fixture = fixturesById.get(requiredFixture.fixture_id)
+    if (!fixture) {
       throw new Error(
         `Scanner fleet evidence missing required fixture: ${requiredFixture.fixture_id}`,
+      )
+    }
+    if (observed && (fixture.expected_color !== requiredFixture.expected_color
+      || fixture.expected_state !== requiredFixture.expected_state)) {
+      throw new Error(
+        `Observed scanner fleet evidence has an invalid required fixture expectation: ${fixture.fixture_id}`,
       )
     }
     if (!rowsByFixture.has(requiredFixture.fixture_id)) {
@@ -208,6 +247,13 @@ export const assertScannerFleetEvidencePacket = (
 
     assertFingerprint(row.profile_fingerprint, "evidence row profile fingerprint")
     assertReasonCodes(row.reason_codes, row.fixture_id, row.decision_state)
+    if (observed && row.scanner_build !== packet.scanner_app.build_version) {
+      throw new Error(`Observed scanner fleet evidence uses a different build: ${row.fixture_id}`)
+    }
+    if (observed && row.fixture_id === OBSERVED_REDIRECT_FIXTURE.fixture_id
+      && !row.reason_codes.includes("redirect_unobserved")) {
+      throw new Error("Observed unverified redirect evidence requires redirect_unobserved")
+    }
     assertDomainFingerprint(row.domain_fingerprint, row.fixture_id)
     assertEvidenceRef(row.screenshot_ref, "screenshot", ".png", row.fixture_id)
     assertEvidenceRef(
@@ -245,9 +291,16 @@ export const assertScannerFleetEvidencePacket = (
       )
     }
 
-    if (row.decision_color !== "green" && !row.hold_required) {
+    if ((row.decision_color === "orange" || (!observed && row.decision_color === "red"))
+      && !row.hold_required) {
       throw new Error(
         `Scanner fleet evidence row must require hold-to-open for non-green outcome: ${row.fixture_id}`,
+      )
+    }
+    if (observed && row.decision_color === "red"
+      && (row.hold_required !== false || row.hold_completed !== false || row.opened_by_user !== false)) {
+      throw new Error(
+        `Observed red scanner fleet evidence must not open, offer a hold, or complete a hold: ${row.fixture_id}`,
       )
     }
 

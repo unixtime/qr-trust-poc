@@ -56,6 +56,14 @@ const readConfigFromEnv = (): DeploymentReadinessConfig => {
   return {
     mode,
     evidenceRefs: readEvidenceRefsFromEnv(),
+    ...(mode === "production" ? {
+      restoreAutomationEvidence: readEvidencePacket(
+        "QRTRUST_DEPLOYMENT_READINESS_RESTORE_AUTOMATION_EVIDENCE_PACKET",
+      ),
+      packagedDeploymentApprovalEvidence: readEvidencePacket(
+        "QRTRUST_DEPLOYMENT_READINESS_PACKAGED_DEPLOYMENT_APPROVAL_EVIDENCE_PACKET",
+      ),
+    } : {}),
     ...(scannerDecisionPersistence === undefined
       ? mode === "reference"
         ? { scannerDecisionPersistenceEnabled: true }
@@ -96,6 +104,18 @@ const readConfigFromEnv = (): DeploymentReadinessConfig => {
       "operatorRunbooksDocumented",
       "QRTRUST_OPERATOR_RUNBOOKS_DOCUMENTED",
     ),
+  }
+}
+
+const readEvidencePacket = (envName: string): unknown => {
+  const path = process.env[envName]?.trim()
+  if (!path) {
+    return undefined
+  }
+  try {
+    return JSON.parse(readFileSync(path, "utf8"))
+  } catch {
+    return null
   }
 }
 

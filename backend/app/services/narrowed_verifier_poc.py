@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from typing import Callable
 
 from backend.app.services.payload_revalidation_poc import (
+    DestinationPolicySnapshot,
     match_payload_to_verified_domains,
 )
 from backend.app.services.scanner_trust_store import (
@@ -73,6 +74,8 @@ class NarrowedVerifierService:
         envelope: SignedQRCodeEnvelope,
         certificate: CertificateAuthorityRecord,
         trust: TrustContext,
+        *,
+        policy_snapshot: DestinationPolicySnapshot | None = None,
     ) -> NarrowedVerificationResult:
         """
         Verify a presented signed code against schema, the issuer record and
@@ -140,6 +143,7 @@ class NarrowedVerifierService:
             trust.issuer.verified_domains,
             allow_subdomains=trust.issuer.allow_subdomains,
             now=now,
+            policy_snapshot=policy_snapshot,
         )
         if not payload_decision.allowed:
             return NarrowedVerificationResult(

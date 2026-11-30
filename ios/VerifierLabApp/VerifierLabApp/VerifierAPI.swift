@@ -122,6 +122,7 @@ struct VerifierAPI {
         )
 
         var lastError: Error?
+        var fallbackBlockingError: Error?
         for baseURLString in baseURLCandidates {
             do {
                 return try await request(
@@ -130,14 +131,29 @@ struct VerifierAPI {
                     body: requestBody
                 )
             } catch {
-                // Any per-candidate failure (network, HTTP, or decode) moves on
-                // to the next candidate; only an all-candidates failure throws.
                 lastError = error
-                continue
+                if fallbackBlockingError == nil && !Self.permitsUnverifiedFallback(after: error) {
+                    fallbackBlockingError = error
+                }
             }
         }
 
-        throw lastError ?? ScannerAppError.noAvailableVerifier
+        // Preserve a refusal or protocol failure when later providers are unreachable.
+        throw fallbackBlockingError ?? lastError ?? ScannerAppError.noAvailableVerifier
+    }
+
+    static func permitsUnverifiedFallback(after error: Error) -> Bool {
+        if case .noAvailableVerifier? = error as? ScannerAppError {
+            return true
+        }
+        guard let urlError = error as? URLError else { return false }
+        switch urlError.code {
+        case .notConnectedToInternet, .networkConnectionLost, .cannotFindHost,
+             .cannotConnectToHost, .dnsLookupFailed, .timedOut:
+            return true
+        default:
+            return false
+        }
     }
 
     func checkVerifierStatus() async throws -> VerifierStatusProbe {

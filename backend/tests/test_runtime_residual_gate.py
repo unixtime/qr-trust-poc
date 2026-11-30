@@ -10,6 +10,10 @@ requires Δ agreement and fails closed to a caution, never implicit trust.
 
 from __future__ import annotations
 
+from urllib.parse import urlencode
+
+import pytest
+
 from backend.app.api.endpoints import verifier as verifier_endpoint
 from backend.app.schemas.poc import NarrowedVerifierResponse
 from backend.app.services.runtime_safety_poc import evaluate_runtime_safety
@@ -146,6 +150,26 @@ def test_gate_never_upgrades_a_withheld_state() -> None:
     state, model = verifier_endpoint._apply_trust_residual_gate("blocked", vector)
     assert state == "blocked"
     assert model.primary_state == "verified-issuer"
+
+
+@pytest.mark.parametrize(
+    ("path", "markers", "expected_state"),
+    [
+        ("/blocked", [("runtime", "warning")], "blocked"),
+        ("/risky", [("runtime", "expired")], "expired"),
+        ("/pay", [("runtime", "clean"), ("runtime", "blocked")], "blocked"),
+        ("/pay", [("runtime", "warning"), ("safety", "expired")], "expired"),
+    ],
+)
+def test_runtime_conflicting_markers_keep_navigation_withheld(
+    path: str,
+    markers: list[tuple[str, str]],
+    expected_state: str,
+) -> None:
+    verdict = evaluate_runtime_safety(f"https://acme.example{path}?{urlencode(markers)}")
+    assert verdict.state == expected_state
+    assert verdict.decision_state == "blocked"
+    assert verdict.open_allowed is False
 
 
 def test_runtime_pipeline_never_undercuts_the_bounded_reference() -> None:

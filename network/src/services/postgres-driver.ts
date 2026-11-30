@@ -50,6 +50,7 @@ import {
 
 export interface PostgresQueryResultShape {
   readonly rows: ReadonlyArray<Record<string, unknown>>
+  readonly rowCount?: number | null
 }
 
 export interface PostgresQueryClientShape {
@@ -93,7 +94,9 @@ export const makePostgresExecutorFromClient = (
   client: PostgresQueryClientShape,
 ): PostgresExecutorShape => ({
   execute: (command) =>
-    runCommand(client, command).pipe(Effect.map(() => command)),
+    runCommand(client, command).pipe(Effect.map(({ rowCount }) =>
+      rowCount == null ? command : { ...command, row_count: rowCount },
+    )),
   queryOne: (command) =>
     runCommand(client, command).pipe(
       Effect.flatMap((result) => {

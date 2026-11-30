@@ -16,6 +16,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from backend.app.services.governance_fixture_store import DEFAULT_FIXTURE_DIR
+from backend.app.services.payload_revalidation_poc import DestinationPolicySnapshot
 
 
 @dataclass(frozen=True)
@@ -107,6 +108,7 @@ def evaluate_unobserved_redirect_policy(
     payload: str,
     *,
     fixture_dir: Path = DEFAULT_FIXTURE_DIR,
+    policy_snapshot: DestinationPolicySnapshot | None = None,
 ) -> RedirectPolicyVerdict:
     """Recognize enrolled resolvers without inventing redirect observations.
 
@@ -114,8 +116,14 @@ def evaluate_unobserved_redirect_policy(
     implemented. Payload query parameters are deliberately ignored: a signer
     asserting ``final`` or ``hops`` is not evidence that a network walk reached
     that destination or traversed that number of hops.
+    The scanner supplies the snapshot that passed destination verification.
     """
-    policy = _load_redirect_policy(fixture_dir)
+    if policy_snapshot is None:
+        policy = _load_redirect_policy(fixture_dir)
+    else:
+        policy = (policy_snapshot.document or {}).get("redirect_policy")
+        if not isinstance(policy, dict):
+            policy = None
     resolver_base_url = _url_without_query(payload)
     if policy is None or resolver_base_url is None:
         return RedirectPolicyVerdict(

@@ -375,7 +375,8 @@ export const en = {
   "lab.residual.cause.key-window-mismatch": "Signed outside the key's validity window",
   "lab.residual.cause.trust-state-unavailable": "Trust state unavailable; verification failed closed",
   "lab.residual.cause.destination-not-authorized":
-    "Destination is outside the issuer's verified domains",
+    "Destination is outside the issuer's approved policy",
+  "lab.residual.cause.policy-unavailable": "Destination authorization evidence is unavailable",
   "lab.residual.cause.normalization-failure": "The destination URL could not be reduced to a canonical form",
   "lab.residual.cause.policy-invalid": "The issuer's destination policy document is invalid",
   "lab.residual.cause.object-not-yet-valid": "Validity window has not opened",
@@ -389,6 +390,7 @@ export const en = {
   "lab.residual.cause.verdict-expired": "Runtime verdict expired",
   "lab.residual.cause.verdict-stale": "Runtime verdict is stale",
   "lab.residual.cause.provider-unavailable": "Runtime check unavailable",
+  "lab.residual.cause.unknown-issuer": "No local issuer key; signature not verified",
   "lab.residual.cause.no-trust-claim": "No managed trust claim in the QR",
   "lab.residual.cause.invalid-trust-claim": "Managed trust claim is invalid or unsupported",
   "lab.residual.cause.overlay-suspected": "Possible overlay detected around the QR symbol",
@@ -418,7 +420,7 @@ export const en = {
   "lab.compare.layer.artifact": "Artifact integrity",
   "lab.compare.layer.decision": "Expected verdict",
   "lab.compare.value.issuer.active": "Enrolled issuer, active certificate",
-  "lab.compare.value.issuer.revoked": "Certificate revoked",
+  "lab.compare.value.issuer.revoked": "Signing key revoked",
   "lab.compare.value.issuer.unenrolled": "Not traceable to an enrolled issuer",
   "lab.compare.value.issuer.keyRevoked": "Signing key revoked",
   "lab.compare.value.issuer.rotated": "Signed under a freshly rotated key",
@@ -950,9 +952,12 @@ export const en = {
   "lab.reason.captionDomainMismatch.label": "Caption mismatch",
   "lab.reason.captionDomainMismatch.detail":
     "The visible text names a different domain than the QR destination.",
-  "lab.reason.destinationMismatch.label": "Destination changed",
+  "lab.reason.destinationMismatch.label": "Destination not authorized",
   "lab.reason.destinationMismatch.detail":
     "The QR points outside the destination policy approved by the issuer.",
+  "lab.reason.destinationPolicyUnavailable.label": "Authorization unavailable",
+  "lab.reason.destinationPolicyUnavailable.detail":
+    "The scanner could not confirm authorization for this destination. Do not open it from this scan.",
   "lab.reason.embeddedCredentials.label": "Embedded credentials",
   "lab.reason.embeddedCredentials.detail":
     "The URL includes account-like text before the host, which can hide the real destination.",

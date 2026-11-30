@@ -580,7 +580,7 @@ export type ScannerDecisionContractTrustStep = {
   status: string
   label: string
   message: string
-  reason_codes: string[]
+  reason_codes?: string[]
 }
 
 export type ScannerDecisionContract = {
@@ -649,6 +649,7 @@ export type ResidualTier =
  * slug here fails the same guard from the other side.
  */
 export type ResidualCause =
+  | "unknown-issuer"
   | "invalid-signature"
   | "issuer-suspended"
   | "issuer-revoked"
@@ -659,6 +660,7 @@ export type ResidualCause =
   | "key-window-mismatch"
   | "trust-state-unavailable"
   | "destination-not-authorized"
+  | "policy-unavailable"
   | "normalization-failure"
   | "policy-invalid"
   | "object-not-yet-valid"

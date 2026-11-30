@@ -12,13 +12,15 @@ The trust object must be the redirect flow, not just the first URL seen by the s
 
 ## Current implementation boundary
 
-The current PoC has no live redirect-observation service. Its production
-scanner can recognize an enrolled resolver, but reports the redirect family as
-`unknown` with cause `resolution-unavailable` and does not allow opening. The
-`final`, `hops`, and `nested` query fields used in lab fixtures are synthetic
-inputs to a deterministic policy evaluator; they are not accepted as network
-observations by `/scanner/decisions`. The controls below describe the target
-trusted-mode design, not a deployed capability.
+The PoC scanner decision endpoint recognizes a resolver enrolled under issuer
+policy. Without a final-destination observation, it reports `unknown` for the
+redirect family with cause `resolution-unavailable`. The browser and iPhone
+show **Redirect destination unverified** and block opening.
+
+The `final`, `hops`, and `nested` query fields in lab fixtures are synthetic
+inputs to the deterministic policy evaluator. Live redirect observations would
+require a separate observation service and trusted evidence. The controls below
+describe that proposed service.
 
 ## Why this matters
 

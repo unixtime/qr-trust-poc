@@ -38,6 +38,18 @@ export const postgresMigrations: ReadonlyArray<PostgresMigrationDefinition> = [
       "Create the QR Trust reference schema used by local network workers.",
     relative_path: "../docs/public/network-contracts/reference-postgres-schema.sql",
   },
+  {
+    migration_id: "0002_scoped_runtime_observations",
+    description: "Retain provenance for scoped runtime observation reads.",
+    relative_path:
+      "../docs/public/network-contracts/reference-postgres-scoped-runtime-observations.sql",
+  },
+  {
+    migration_id: "0003_runtime_observation_identity",
+    description: "Record verified runtime artifact identity and suppress replay duplicates.",
+    relative_path:
+      "../docs/public/network-contracts/reference-postgres-runtime-observation-identity.sql",
+  },
 ]
 
 export const loadPostgresMigration = (

@@ -85,7 +85,8 @@ make check-network-production-evidence-intake
 Generate the local JSON and Markdown intake report with:
 
 ```sh
-make network-production-evidence-intake
+QRTRUST_PRODUCTION_EVIDENCE_INDEX_JSON=/private/path/operator-evidence-index.json \
+  make network-production-evidence-intake
 ```
 
 ## Relationship To The Paper

@@ -19,6 +19,9 @@
     "artifact_type": {
       "const": "scanner_fleet_evidence_packet"
     },
+    "capture_semantics": {
+      "const": "observed-navigation-v1"
+    },
     "packet_id": {
       "type": "string",
       "minLength": 1

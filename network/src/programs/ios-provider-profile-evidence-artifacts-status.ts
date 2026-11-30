@@ -3,6 +3,11 @@ import { readFile, stat } from "node:fs/promises"
 import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
+import {
+  validateProviderAccessibilityTrace,
+} from "../services/iphone-evidence-artifact-content.js"
+import { hasCompletePngStructure } from "../services/png-artifact.mjs"
+
 interface IosProviderProfileEvidencePacket {
   readonly packet_id: string
   readonly evidence_rows: ReadonlyArray<IosProviderProfileEvidenceRow>
@@ -221,95 +226,15 @@ async function validateArtifactContent(
   }
 
   if (ref.kind === "accessibility") {
-    return validateAccessibilityTrace(await readFile(artifactPath, "utf8"), row)
+    return validateProviderAccessibilityTrace(await readFile(artifactPath, "utf8"), row)
   }
 
   const artifactBytes = await readFile(artifactPath)
-  if (!hasPngSignature(artifactBytes)) {
-    return "artifact is not a PNG file"
+  if (!hasCompletePngStructure(artifactBytes)) {
+    return "artifact has invalid or incomplete PNG structure"
   }
 
   return undefined
-}
-
-function hasPngSignature(bytes: Uint8Array): boolean {
-  const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
-  if (bytes.length < signature.length) {
-    return false
-  }
-
-  return signature.every((byte, index) => bytes[index] === byte)
-}
-
-function validateAccessibilityTrace(
-  text: string,
-  row: IosProviderProfileEvidenceRow,
-): string | undefined {
-  if (/\b(TODO|PLACEHOLDER|REPLACE (THIS|WITH))\b|\.\.\./i.test(text)) {
-    return "accessibility trace still contains placeholder text"
-  }
-
-  const requiredFields = [
-    ["fixture_id", row.fixture_id],
-    ["profile_state", row.profile_state],
-    ["expected_status", row.expected_status],
-  ] as const
-
-  for (const [fieldName, expected] of requiredFields) {
-    if (!fieldEquals(text, fieldName, expected)) {
-      return `accessibility trace must include ${fieldName}: ${expected}`
-    }
-  }
-
-  if (!fieldExists(text, "title")) {
-    return "accessibility trace must include a title field"
-  }
-
-  if (!fieldExists(text, "message")) {
-    return "accessibility trace must include a message field"
-  }
-
-  const normalizedTrace = normalizeTraceValue(text)
-  for (const label of row.required_labels) {
-    if (!normalizedTrace.includes(normalizeTraceValue(label))) {
-      return `accessibility trace must include label: ${label}`
-    }
-  }
-
-  return undefined
-}
-
-function fieldExists(text: string, fieldName: string): boolean {
-  return fieldValue(text, fieldName) !== undefined
-}
-
-function fieldEquals(text: string, fieldName: string, expected: string): boolean {
-  const actual = fieldValue(text, fieldName)
-  if (actual === undefined) {
-    return false
-  }
-
-  return normalizeTraceValue(actual) === normalizeTraceValue(expected)
-}
-
-function fieldValue(text: string, fieldName: string): string | undefined {
-  // detect-non-literal-regexp wants a literal pattern. The only interpolated
-  // value is fieldName, and it passes through escapeRegExp first -- the
-  // mitigation the rule exists to demand is inside the flagged expression.
-  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
-  const fieldPattern = new RegExp(
-    `^\\s*${escapeRegExp(fieldName)}\\s*:\\s*(.+?)\\s*$`,
-    "im",
-  )
-  return text.match(fieldPattern)?.[1]?.trim()
-}
-
-function normalizeTraceValue(value: string): string {
-  return value.trim().replace(/\s+/g, " ").toLowerCase()
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
 function buildEvidenceCaptureHandoff(

@@ -3,7 +3,13 @@ import Foundation
 
 @MainActor
 final class VerifierLabViewModel: ObservableObject {
+    struct OpenDestinationReview: Identifiable {
+        let id = UUID()
+        let result: ScanResult
+    }
+
     @Published var result: ScanResult = .empty
+    @Published private(set) var pendingOpenReview: OpenDestinationReview?
     @Published var recentResults: [ScanResult] {
         didSet {
             persistHistory()
@@ -23,6 +29,7 @@ final class VerifierLabViewModel: ObservableObject {
     @Published var installedProviderProfile: ImportedVerifierProviderProfile?
 
     private var api: VerifierAPI
+    private var providerRevision = 0
     private var activeProviderProfileFingerprint = ""
     private let defaults: UserDefaults
     private let encoder = JSONEncoder()
@@ -127,9 +134,12 @@ final class VerifierLabViewModel: ObservableObject {
             return
         }
 
+        let revision = providerRevision
         isCheckingProviderConnection = true
         defer {
-            isCheckingProviderConnection = false
+            if revision == providerRevision {
+                isCheckingProviderConnection = false
+            }
         }
         providerConnectionStatus = ProviderConnectionStatus(
             tone: .checking,
@@ -143,9 +153,11 @@ final class VerifierLabViewModel: ObservableObject {
 
         do {
             let probe = try await api.checkVerifierStatus()
+            guard revision == providerRevision else { return }
             applyRuntimeProviderProfileState(from: probe.status)
             providerConnectionStatus = reachableProviderStatus(from: probe)
         } catch {
+            guard revision == providerRevision else { return }
             providerConnectionStatus = unreachableProviderStatus(from: error)
         }
     }
@@ -167,6 +179,7 @@ final class VerifierLabViewModel: ObservableObject {
             return
         }
 
+        let revision = providerRevision
         isRefreshingProviderProfile = true
         providerConnectionStatus = ProviderConnectionStatus(
             tone: .checking,
@@ -183,12 +196,9 @@ final class VerifierLabViewModel: ObservableObject {
 
         do {
             let probe = try await api.fetchProviderProfileDocument()
+            guard revision == providerRevision else { return }
             let profile = try Self.readImportedProviderProfile(from: probe.data)
-            let previousFingerprint = activeProviderProfileFingerprint
-            installedProviderProfile = profile
-            persistImportedProviderProfile(profile)
-            api = VerifierAPI(importedProviderProfile: profile)
-            reconcileProviderProfileChange(previousFingerprint: previousFingerprint)
+            replaceProviderProfile(with: profile)
             providerConnectionStatus = ProviderConnectionStatus(
                 tone: .notChecked,
                 title: String(localized: "Provider profile refreshed"),
@@ -200,6 +210,7 @@ final class VerifierLabViewModel: ObservableObject {
             )
             await checkProviderConnection()
         } catch {
+            guard revision == providerRevision else { return }
             providerConnectionStatus = ProviderConnectionStatus(
                 tone: .misconfigured,
                 title: String(localized: "Profile refresh failed"),
@@ -220,15 +231,55 @@ final class VerifierLabViewModel: ObservableObject {
         recentResults.removeAll()
     }
 
-    private func reconcileProviderProfileChange(previousFingerprint: String) {
-        let currentFingerprint = providerProfileFingerprint()
-        guard currentFingerprint != previousFingerprint else {
-            return
+    func openableURL(for candidate: ScanResult) -> URL? {
+        guard activeVerifierProfileState != "revoked" else { return nil }
+        let currentResult = result.id == candidate.id ? result : recentResults.first { $0.id == candidate.id }
+        guard let currentResult, currentResult == candidate,
+              Self.scanResult(currentResult, matchesProfileState: activeVerifierProfileState) else {
+            return nil
         }
+        return currentResult.openableURL
+    }
 
-        result = .empty
-        recentResults.removeAll()
-        activeProviderProfileFingerprint = currentFingerprint
+    func prepareOpenDestination(_ result: ScanResult) {
+        guard openableURL(for: result) != nil else { return }
+        pendingOpenReview = OpenDestinationReview(result: result)
+    }
+
+    func cancelOpenDestinationReview(_ reviewID: UUID? = nil) {
+        guard reviewID == nil || pendingOpenReview?.id == reviewID else { return }
+        pendingOpenReview = nil
+    }
+
+    func confirmOpenDestination(_ reviewID: UUID) -> URL? {
+        guard let review = pendingOpenReview, review.id == reviewID else { return nil }
+        pendingOpenReview = nil
+        return openableURL(for: review.result)
+    }
+
+    private func replaceProviderProfile(with profile: ImportedVerifierProviderProfile?) {
+        // Every installation invalidates in-flight replies, even when only
+        // the endpoint changed and completed history still belongs to the profile.
+        providerRevision += 1
+        pendingOpenReview = nil
+        installedProviderProfile = profile
+        if let profile {
+            persistImportedProviderProfile(profile)
+        } else {
+            defaults.removeObject(forKey: Keys.importedProviderProfile)
+        }
+        api = VerifierAPI(importedProviderProfile: profile)
+        isCheckingProviderConnection = false
+        isChecking = false
+
+        let currentFingerprint = providerProfileFingerprint()
+        if currentFingerprint != activeProviderProfileFingerprint {
+            activeProviderProfileFingerprint = currentFingerprint
+            result = .empty
+            recentResults.removeAll()
+        } else if result.tone == .checking {
+            result = .empty
+        }
     }
 
     private func applyRuntimeProviderProfileState(from status: VerifierRuntimeStatus) {
@@ -238,12 +289,7 @@ final class VerifierLabViewModel: ObservableObject {
             return
         }
 
-        let previousFingerprint = activeProviderProfileFingerprint
-        let updatedProfile = installedProviderProfile.replacingProfileState(runtimeState)
-        self.installedProviderProfile = updatedProfile
-        persistImportedProviderProfile(updatedProfile)
-        api = VerifierAPI(importedProviderProfile: updatedProfile)
-        reconcileProviderProfileChange(previousFingerprint: previousFingerprint)
+        replaceProviderProfile(with: installedProviderProfile.replacingProfileState(runtimeState))
     }
 
     func setHistoryRetention(_ retention: HistoryRetentionProfile) {
@@ -253,11 +299,7 @@ final class VerifierLabViewModel: ObservableObject {
     func importProviderProfile(from url: URL) async {
         do {
             let profile = try Self.readImportedProviderProfile(from: url)
-            let previousFingerprint = activeProviderProfileFingerprint
-            installedProviderProfile = profile
-            persistImportedProviderProfile(profile)
-            api = VerifierAPI(importedProviderProfile: profile)
-            reconcileProviderProfileChange(previousFingerprint: previousFingerprint)
+            replaceProviderProfile(with: profile)
             providerConnectionStatus = ProviderConnectionStatus(
                 tone: .notChecked,
                 title: String(localized: "Provider profile imported"),
@@ -274,11 +316,7 @@ final class VerifierLabViewModel: ObservableObject {
     }
 
     func removeImportedProviderProfile() {
-        let previousFingerprint = activeProviderProfileFingerprint
-        installedProviderProfile = nil
-        defaults.removeObject(forKey: Keys.importedProviderProfile)
-        api = VerifierAPI()
-        reconcileProviderProfileChange(previousFingerprint: previousFingerprint)
+        replaceProviderProfile(with: nil)
         providerConnectionStatus = ProviderConnectionStatus(
             tone: .notChecked,
             title: String(localized: "Provider profile removed"),
@@ -315,6 +353,7 @@ final class VerifierLabViewModel: ObservableObject {
     }
 
     func handleScannedPayload(_ payload: String) async {
+        guard !isChecking else { return }
         let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             publish(
@@ -332,7 +371,13 @@ final class VerifierLabViewModel: ObservableObject {
             return
         }
 
+        let revision = providerRevision
         isChecking = true
+        defer {
+            if revision == providerRevision {
+                isChecking = false
+            }
+        }
         result = ScanResult(
             tone: .checking,
             title: String(localized: "Checking QR"),
@@ -351,35 +396,37 @@ final class VerifierLabViewModel: ObservableObject {
         ) {
             publish(profileGateResult)
             Feedback.decision(allowed: false)
-            isChecking = false
             return
         }
 
         do {
             let decision = try await api.decideScannedQR(trimmed)
+            guard revision == providerRevision else { return }
             let scanResult = result(from: decision)
             publish(scanResult)
             Feedback.decision(allowed: scanResult.tone == .trusted)
         } catch {
+            guard revision == providerRevision else { return }
             let fallbackURL = fallbackDestinationURL(from: trimmed)
+            let permitsFallback = VerifierAPI.permitsUnverifiedFallback(after: error)
+            let unverifiedOpenURL = permitsFallback ? fallbackURL : nil
             publish(
                 ScanResult(
-                    tone: .unavailable,
+                    tone: permitsFallback ? .unavailable : .blocked,
                     title: String(localized: "Could not check this QR"),
-                    message: userFacingError(error, fallbackURL: fallbackURL),
+                    message: userFacingError(error, fallbackURL: unverifiedOpenURL),
                     destination: fallbackURL?.absoluteString,
                     host: fallbackURL?.host,
                     checkedAt: Date(),
                     technicalSummary: error.localizedDescription,
                     verifierProfileState: activeVerifierProfileState,
-                    scannerUX: ScannerDecisionUX.unavailableFallback(for: fallbackURL),
-                    signals: unavailableTrustLayers(fallbackURL: fallbackURL)
+                    scannerUX: ScannerDecisionUX.unavailableFallback(for: unverifiedOpenURL),
+                    signals: failedCheckTrustLayers(destination: fallbackURL, permitsFallback: permitsFallback),
+                    openAllowed: permitsFallback ? nil : false
                 )
             )
             Feedback.decision(allowed: false)
         }
-
-        isChecking = false
     }
 
     private func publish(_ scanResult: ScanResult) {
@@ -734,13 +781,21 @@ final class VerifierLabViewModel: ObservableObject {
         return directWebURL(from: destination)
     }
 
-    private func unavailableTrustLayers(fallbackURL: URL?) -> [TrustLayerSignal] {
-        let hasDestination = fallbackURL != nil
+    private func failedCheckTrustLayers(destination: URL?, permitsFallback: Bool) -> [TrustLayerSignal] {
+        let hasDestination = destination != nil
+        let decisionMessage: String
+        if !permitsFallback {
+            decisionMessage = String(localized: "Do not open. The protection service could not complete the check.")
+        } else if hasDestination {
+            decisionMessage = String(localized: "The destination is visible but unverified. Continue only if you trust where the QR came from.")
+        } else {
+            decisionMessage = String(localized: "The QR could not be checked. Try again when the protection service is reachable.")
+        }
         return [
             TrustLayerSignal(
                 title: String(localized: "Issuer legitimacy"),
                 state: String(localized: "Not checked"),
-                message: String(localized: "The verifier could not be reached, so issuer enrollment was not confirmed."),
+                message: String(localized: "Issuer enrollment could not be confirmed."),
                 tone: .unavailable
             ),
             TrustLayerSignal(
@@ -754,16 +809,14 @@ final class VerifierLabViewModel: ObservableObject {
             TrustLayerSignal(
                 title: String(localized: "Runtime safety"),
                 state: String(localized: "Not evaluated"),
-                message: String(localized: "Current destination safety was not evaluated because the protection service was unreachable."),
+                message: String(localized: "Current destination safety could not be evaluated."),
                 tone: .unavailable
             ),
             TrustLayerSignal(
                 title: String(localized: "Scanner decision"),
-                state: String(localized: "Orange"),
-                message: hasDestination
-                    ? String(localized: "The destination is visible but unverified. Continue only if you trust where the QR came from.")
-                    : String(localized: "The QR could not be checked. Try again when the protection service is reachable."),
-                tone: .unavailable
+                state: permitsFallback ? String(localized: "Orange") : String(localized: "Blocked"),
+                message: decisionMessage,
+                tone: permitsFallback ? .unavailable : .blocked
             ),
         ]
     }
@@ -835,6 +888,7 @@ final class VerifierLabViewModel: ObservableObject {
             cacheExpiresAt: decision.governance?.cacheExpiresAt,
             verifierProfileState: activeVerifierProfileState,
             scannerUX: decision.scannerUX,
+            navigationContract: decision.contract,
             signals: trustLayers(for: decision, tone: tone),
             openAllowed: decision.openAllowed
         )
@@ -1381,6 +1435,9 @@ final class VerifierLabViewModel: ObservableObject {
             case "payload_revalidation":
                 return String(localized: "Destination changed")
             case "redirect_policy":
+                if decision.destination.binding == "redirect_unobserved" {
+                    return String(localized: "Redirect destination unverified")
+                }
                 return String(localized: "Final destination changed")
             case "time_window":
                 return String(localized: "Expired QR")
@@ -1424,6 +1481,9 @@ final class VerifierLabViewModel: ObservableObject {
             case "payload_revalidation":
                 return String(localized: "The destination no longer matches what the issuer approved. Opening anyway may not be safe.")
             case "redirect_policy":
+                if decision.destination.binding == "redirect_unobserved" {
+                    return String(localized: "The verifier could not observe where the redirect led. Do not open this QR.")
+                }
                 return String(localized: "The resolver led to a final destination that the issuer did not approve. Opening anyway may not be safe.")
             case "time_window":
                 return String(localized: "This QR is expired or not valid yet. Ask for a fresh QR.")

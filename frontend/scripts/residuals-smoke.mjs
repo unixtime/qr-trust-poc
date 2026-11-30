@@ -1,6 +1,9 @@
 // Residual lattice invariants (spec §4, §7): family order, tier ranking, deciding family, tone.
 // Run with: node --experimental-strip-types scripts/residuals-smoke.mjs
 import assert from "node:assert/strict"
+import { en } from "../src/i18n/catalog/en.ts"
+import { es } from "../src/i18n/catalog/es.ts"
+import { scannerHoldMs, scannerOpenTarget } from "../src/routes/lab/scanner-open-policy.ts"
 import {
   decidingFamily,
   residualFamilyOrder,
@@ -50,6 +53,45 @@ assert.equal(residualTone("warn"), "amber")
 assert.equal(residualTone("fail"), "red")
 assert.equal(residualTone("block"), "red")
 
+const signed = {
+  decision_state: "verified_issuer",
+  open_allowed: true,
+  destination: { display_url: "https://example.test/preview" },
+  contract: {
+    decision_color: "green",
+    destination: { final_url: "https://example.test/approved" },
+    hold_to_open: { required: false, duration_ms: 0 },
+  },
+  scanner_ux: null,
+}
+assert.equal(scannerOpenTarget(signed), "https://example.test/approved")
+assert.equal(scannerOpenTarget({ ...signed, open_allowed: false }, 1000), null)
+
+const caution = {
+  ...signed,
+  decision_state: "verified_issuer_destination_risky",
+  scanner_ux: { risk_level: "amber", hold_required: false, hold_ms: 0 },
+  contract: { ...signed.contract, decision_color: "orange", hold_to_open: { required: true, duration_ms: 950 } },
+}
+assert.equal(scannerHoldMs(caution), 950)
+assert.equal(scannerOpenTarget(caution), null)
+assert.equal(scannerOpenTarget(caution, 949), null)
+assert.equal(scannerOpenTarget(caution, 950), "https://example.test/approved")
+assert.equal(scannerOpenTarget(caution, Number.NaN), null)
+for (const refused of [
+  { ...caution, open_allowed: false },
+  { ...caution, decision_state: "blocked" },
+  { ...caution, decision_state: "profile_revoked" },
+  { ...caution, decision_state: "unknown" },
+  { ...caution, contract: { ...caution.contract, decision_color: "red" } },
+  { ...caution, scanner_ux: { ...caution.scanner_ux, risk_level: "red" } },
+]) {
+  assert.equal(scannerHoldMs(refused), 0)
+  assert.equal(scannerOpenTarget(refused), null)
+  assert.equal(scannerOpenTarget(refused, 950), null)
+}
+assert.equal(scannerOpenTarget({ ...signed, contract: null, destination: { display_url: "/preview" } }), null)
+
 // Source pins: the verdict step must actually render the residual surface, and
 // must carry none of the vocabulary the papers never declared.
 import { readFileSync } from "node:fs"
@@ -81,6 +123,21 @@ for (const cause of protocolCauses) {
 // raw <code> fallback. Every protocol cause must be in it, or the UI shows the slug.
 for (const cause of protocolCauses) {
   assert.ok(verdictSource.includes(`"${cause}"`), `VerdictStep knownCauses is missing ${cause}`)
+}
+
+// GitLab #7: the five cycle-3 labels use the same period-free style as their
+// neighbors. Two slugs were subsequently canonicalized; pin their live names.
+const spanishOverrides = JSON.parse(readFileSync(
+  new URL("../src/i18n/catalog/es.overrides.json", import.meta.url), "utf8",
+))
+for (const cause of ["key-suspended", "trust-state-unavailable", "resolution-unavailable", "normalization-failure", "policy-invalid"]) {
+  const key = `lab.residual.cause.${cause}`
+  for (const [locale, catalog] of [["en", en], ["es", es]]) {
+    assert.equal(typeof catalog[key], "string", `${locale}: missing ${key}`)
+    assert.ok(catalog[key].trim().length > 0, `${locale}: empty ${key}`)
+    assert.equal(catalog[key].trimEnd().endsWith("."), false, `${locale}: ${key} must not end with a period`)
+  }
+  assert.equal(spanishOverrides[key], es[key], `${key}: Spanish override must match the reviewed catalog`)
 }
 
 console.log("residuals smoke: ok")

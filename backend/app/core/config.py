@@ -17,8 +17,6 @@ class Settings(BaseSettings):
     Attributes:
         PROJECT_NAME: Name of the application
         SECRET_KEY: Secret key for security features
-        ALGORITHM: Algorithm used for JWT
-        ACCESS_TOKEN_EXPIRE_MINUTES: JWT token expiration time
         DATABASE_URL: PostgreSQL connection string
         DB_USER: Database username
         DB_PASSWORD: Database password
@@ -32,8 +30,6 @@ class Settings(BaseSettings):
     """
     PROJECT_NAME: str = "QR Code Verification API"
     SECRET_KEY: str = DEFAULT_SECRET_KEY
-    ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days
     
     # Database settings
     DATABASE_URL: Optional[str] = None

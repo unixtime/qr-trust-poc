@@ -18,12 +18,18 @@ export interface SqlCommand {
   readonly values: ReadonlyArray<unknown>
 }
 
+type SqlExecution = SqlCommand & { readonly row_count?: number }
+
 export interface VerifierCacheEntryPersistenceInput {
   readonly verifier_id: string
   readonly issuer: IssuerProjection
   readonly policy: DestinationPolicyProjection
   readonly source_artifact_hashes?: ReadonlyArray<string>
   readonly freshness_status?: "fresh" | "stale" | "expired" | "unavailable"
+  readonly authority_context?: {
+    readonly root_manifest_authorizes_authority: boolean
+    readonly delegated_authority_authorizes_issuer: boolean
+  }
 }
 
 export interface ScannerDecisionPersistenceInput {
@@ -31,11 +37,15 @@ export interface ScannerDecisionPersistenceInput {
   readonly decision: ScannerDecision
 }
 
+type RuntimeObservationPersistenceInput = RuntimeSafetyObservation & {
+  readonly source_artifact_hash?: string
+}
+
 export interface NetworkPersistenceBatchInput {
   readonly artifacts?: ReadonlyArray<SignedArtifact>
   readonly events?: ReadonlyArray<NetworkEvent>
   readonly verifier_cache_entries?: ReadonlyArray<VerifierCacheEntryPersistenceInput>
-  readonly runtime_observations?: ReadonlyArray<RuntimeSafetyObservation>
+  readonly runtime_observations?: ReadonlyArray<RuntimeObservationPersistenceInput>
   readonly scanner_decisions?: ReadonlyArray<ScannerDecisionPersistenceInput>
 }
 
@@ -50,7 +60,7 @@ export interface NetworkPersistenceReport {
 }
 
 export interface PostgresStatementSinkShape {
-  readonly execute: (command: SqlCommand) => Effect.Effect<SqlCommand, NetworkError>
+  readonly execute: (command: SqlCommand) => Effect.Effect<SqlExecution, NetworkError>
   readonly recorded: () => ReadonlyArray<SqlCommand>
 }
 
@@ -113,9 +123,9 @@ export const makePostgresPersistenceService = (
       }
 
       for (const runtimeObservation of input.runtime_observations ?? []) {
-        yield* sink.execute(runtimeObservationCommand(runtimeObservation))
+        const write = yield* sink.execute(runtimeObservationCommand(runtimeObservation))
         commandsExecuted += 1
-        runtimeObservationsInserted += 1
+        runtimeObservationsInserted += write.row_count ?? 1
       }
 
       for (const scannerDecision of input.scanner_decisions ?? []) {
@@ -328,6 +338,7 @@ on conflict (
     input.policy.destination_policy_id,
     input.source_artifact_hashes ?? [],
     jsonb({
+      authority_context: input.authority_context,
       issuer: {
         namespace: input.issuer.namespace,
         display_name: input.issuer.issuer_display_name,
@@ -394,7 +405,7 @@ on conflict (decision_id) do nothing
 })
 
 export const runtimeObservationCommand = (
-  observation: RuntimeSafetyObservation,
+  observation: RuntimeObservationPersistenceInput,
 ): SqlCommand => ({
   name: "runtime_observations.insert",
   text: `
@@ -407,8 +418,14 @@ insert into qr_trust.runtime_observations (
   risk_score,
   reason_codes,
   observed_at,
-  expires_at
-) values ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9::timestamptz)
+  expires_at,
+  scanner_scope,
+  provider_checked_at,
+  provider_response_status,
+  source_artifact_hash
+) values ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9::timestamptz,
+          $10::jsonb, $11::timestamptz, $12, $13)
+on conflict (source_artifact_hash) where source_artifact_hash is not null do nothing
 `.trim(),
   values: [
     observation.provider.provider_id,
@@ -420,6 +437,10 @@ insert into qr_trust.runtime_observations (
     observation.reason_codes,
     observation.observed_at,
     observation.expires_at ?? null,
+    observation.governance ? jsonb(observation.governance) : null,
+    observation.provider.checked_at ?? null,
+    observation.provider.response_status,
+    observation.source_artifact_hash ?? null,
   ],
 })
 
@@ -434,21 +455,29 @@ interface ArtifactScope {
 const artifactScopeFromBody = (body: unknown): ArtifactScope => {
   const candidate = recordValue(body)
   const namespace = recordValue(candidate?.issuer_namespace)
+  const governance = candidate?.artifact_type === "runtime_safety_observation"
+    ? recordValue(candidate.governance)
+    : undefined
   const publication = recordValue(candidate?.publication)
   const destinationPolicy = firstRecord(candidate?.destination_policies)
 
   return {
     root_program_id:
       stringValue(candidate?.root_program_id) ??
-      stringValue(namespace?.root_program_id),
+      stringValue(namespace?.root_program_id) ??
+      stringValue(governance?.root_program_id),
     delegated_authority_id:
       stringValue(candidate?.delegated_authority_id) ??
-      stringValue(namespace?.delegated_authority_id),
+      stringValue(namespace?.delegated_authority_id) ??
+      stringValue(governance?.delegated_authority_id),
     issuer_id:
-      stringValue(candidate?.issuer_id) ?? stringValue(namespace?.issuer_id),
+      stringValue(candidate?.issuer_id) ??
+      stringValue(namespace?.issuer_id) ??
+      stringValue(governance?.issuer_id),
     destination_policy_id:
       stringValue(candidate?.destination_policy_id) ??
-      stringValue(destinationPolicy?.destination_policy_id),
+      stringValue(destinationPolicy?.destination_policy_id) ??
+      stringValue(governance?.destination_policy_id),
     published_at: stringValue(publication?.published_at),
   }
 }

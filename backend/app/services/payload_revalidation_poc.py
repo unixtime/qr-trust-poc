@@ -96,33 +96,66 @@ def _is_same_or_subdomain(candidate: str, verified: str) -> bool:
 
 
 @dataclass(frozen=True)
-class _PolicyLoad:
-    policy: dict | None
-    invalid: bool
-    detail: str | None = None
+class PolicyResolution:
+    source: str
+    name: str
+    digest: str
 
 
-def _load_destination_policy(fixture_dir: Path = DEFAULT_FIXTURE_DIR) -> _PolicyLoad:
+@dataclass(frozen=True)
+class DestinationPolicySnapshot:
+    document: dict | None = None
+    resolution: PolicyResolution | None = None
+    failure: MatchDecision | None = None
+
+
+def load_destination_policy_snapshot(
+    fixture_dir: Path = DEFAULT_FIXTURE_DIR,
+) -> DestinationPolicySnapshot:
+    """Read the policy once so the digest identifies the evaluated document."""
     policy_path = fixture_dir / "destination-policy.json"
     try:
-        raw = policy_path.read_text(encoding="utf-8")
+        raw = policy_path.read_bytes()
+    except FileNotFoundError:
+        return DestinationPolicySnapshot()
     except OSError:
-        return _PolicyLoad(policy=None, invalid=False)
+        return DestinationPolicySnapshot(
+            failure=MatchDecision(
+                allowed=False,
+                matched_rule=None,
+                reason="The destination policy could not be read",
+                cause="policy-unavailable",
+            ),
+        )
+
+    resolution = PolicyResolution(
+        source="fixture",
+        name=policy_path.name,
+        digest=hashlib.sha256(raw).hexdigest(),
+    )
     try:
-        payload = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        return _PolicyLoad(
-            policy=None,
-            invalid=True,
-            detail=f"Destination policy document is not valid JSON: {exc}",
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return DestinationPolicySnapshot(
+            resolution=resolution,
+            failure=MatchDecision(
+                allowed=False,
+                matched_rule=None,
+                reason="Destination policy document is not valid UTF-8 JSON",
+                cause="policy-invalid",
+            ),
         )
     if not isinstance(payload, dict):
-        return _PolicyLoad(
-            policy=None,
-            invalid=True,
-            detail="Destination policy document must be a JSON object",
+        return DestinationPolicySnapshot(
+            resolution=resolution,
+            failure=MatchDecision(
+                allowed=False,
+                matched_rule=None,
+                reason="Destination policy document must be a JSON object",
+                cause="policy-invalid",
+            ),
         )
-    return _PolicyLoad(policy=payload, invalid=False)
+    return DestinationPolicySnapshot(document=payload, resolution=resolution)
 
 
 def _string_list(value: object) -> list[str]:
@@ -203,17 +236,12 @@ def _policy_rule_reason(destination: CanonicalDestination, rule: dict) -> str | 
 
 
 def _match_destination_policy(
-    destination: NormalizedDestination, *, fixture_dir: Path = DEFAULT_FIXTURE_DIR
+    destination: NormalizedDestination, snapshot: DestinationPolicySnapshot,
 ) -> MatchDecision | None:
-    load = _load_destination_policy(fixture_dir)
-    if load.invalid:
-        return MatchDecision(
-            allowed=False,
-            matched_rule=None,
-            reason=load.detail or "Destination policy document is invalid",
-            cause="policy-invalid",
-        )
-    if load.policy is None:
+    if snapshot.failure is not None:
+        return snapshot.failure
+    policy = snapshot.document
+    if policy is None:
         return None
     try:
         canonical = canonicalize_destination(destination.raw_payload)
@@ -224,7 +252,7 @@ def _match_destination_policy(
             reason=exc.reason,
             cause="normalization-failure",
         )
-    redirect_policy = load.policy.get("redirect_policy")
+    redirect_policy = policy.get("redirect_policy")
     if isinstance(redirect_policy, dict):
         resolver_urls = {
             _url_without_query(item)
@@ -241,7 +269,7 @@ def _match_destination_policy(
     match_host = _normalize_host(canonical.host)
     first_reason: str | None = None
     found_matching_rule = False
-    for rule in load.policy.get("approved_destinations") or []:
+    for rule in policy.get("approved_destinations") or []:
         if not isinstance(rule, dict):
             continue
         try:
@@ -282,6 +310,7 @@ def match_payload_to_verified_domains(
     allow_subdomains: bool = False,
     now: datetime | None = None,
     fixture_dir: Path = DEFAULT_FIXTURE_DIR,
+    policy_snapshot: DestinationPolicySnapshot | None = None,
 ) -> MatchDecision:
     if not isinstance(verified_domains, Mapping):
         verified_domains = {domain: None for domain in verified_domains}
@@ -313,6 +342,7 @@ def match_payload_to_verified_domains(
             allowed=False,
             matched_rule=None,
             reason="No currently verified domains are available for this issuer",
+            cause="policy-unavailable",
         )
 
     for rule in normalized_rules:
@@ -326,7 +356,9 @@ def match_payload_to_verified_domains(
                     reason=f"Domain proof for '{matched}' has expired",
                     cause="destination-not-authorized",
                 )
-            policy_decision = _match_destination_policy(destination, fixture_dir=fixture_dir)
+            policy_decision = _match_destination_policy(
+                destination, policy_snapshot or load_destination_policy_snapshot(fixture_dir)
+            )
             if policy_decision is not None:
                 if policy_decision.allowed and policy_decision.matched_domain is None:
                     return replace(policy_decision, matched_domain=matched)
@@ -347,7 +379,9 @@ def match_payload_to_verified_domains(
                     reason=f"Domain proof for '{matched}' has expired",
                     cause="destination-not-authorized",
                 )
-            policy_decision = _match_destination_policy(destination, fixture_dir=fixture_dir)
+            policy_decision = _match_destination_policy(
+                destination, policy_snapshot or load_destination_policy_snapshot(fixture_dir)
+            )
             if policy_decision is not None:
                 if policy_decision.allowed and policy_decision.matched_domain is None:
                     return replace(policy_decision, matched_domain=matched)
@@ -369,23 +403,7 @@ def match_payload_to_verified_domains(
     )
 
 
-@dataclass(frozen=True)
-class PolicyResolution:
-    source: str
-    name: str
-    digest: str
-
-
 def load_destination_policy_resolution(
     fixture_dir: Path = DEFAULT_FIXTURE_DIR,
 ) -> PolicyResolution | None:
-    policy_path = fixture_dir / "destination-policy.json"
-    try:
-        raw = policy_path.read_bytes()
-    except OSError:
-        return None
-    return PolicyResolution(
-        source="fixture",
-        name="destination-policy.json",
-        digest=hashlib.sha256(raw).hexdigest(),
-    )
+    return load_destination_policy_snapshot(fixture_dir).resolution

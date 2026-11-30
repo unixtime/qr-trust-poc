@@ -19,12 +19,6 @@ const DEFAULT_REQUIREMENTS_PATH = fileURLToPath(
     import.meta.url,
   ),
 )
-const DEFAULT_OPERATOR_INDEX_PATH = fileURLToPath(
-  new URL(
-    "../../../docs/public/network-contracts/examples/operator-evidence-index-production-candidate.json",
-    import.meta.url,
-  ),
-)
 const DEFAULT_JSON_OUTPUT = fileURLToPath(
   new URL(
     "../../../local/production-evidence-private-template.json",
@@ -42,9 +36,7 @@ const program = Effect.gen(function* () {
   const requirementsPath =
     process.env.QRTRUST_PRODUCTION_EVIDENCE_REQUIREMENTS_JSON ??
     DEFAULT_REQUIREMENTS_PATH
-  const operatorIndexPath =
-    process.env.QRTRUST_PRODUCTION_EVIDENCE_INDEX_JSON ??
-    DEFAULT_OPERATOR_INDEX_PATH
+  const operatorIndexPath = process.env.QRTRUST_PRODUCTION_EVIDENCE_INDEX_JSON?.trim()
   const jsonOutputPath =
     process.env.QRTRUST_PRODUCTION_EVIDENCE_PRIVATE_TEMPLATE_JSON ??
     DEFAULT_JSON_OUTPUT
@@ -53,12 +45,10 @@ const program = Effect.gen(function* () {
     DEFAULT_MARKDOWN_OUTPUT
 
   const requirements = readJson<ProductionEvidenceRequirements>(requirementsPath)
-  const operatorEvidenceIndex =
-    readJson<OperatorEvidenceIndex>(operatorIndexPath)
   const template = makeProductionEvidencePrivateIndexTemplate({
     generatedAt: new Date().toISOString(),
     requirements,
-    operatorEvidenceIndex,
+    ...(operatorIndexPath ? { operatorEvidenceIndex: readJson<OperatorEvidenceIndex>(operatorIndexPath) } : {}),
   })
 
   yield* writeReport(jsonOutputPath, `${JSON.stringify(template, null, 2)}\n`)

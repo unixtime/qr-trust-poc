@@ -146,7 +146,11 @@
   "lab.residual.cause.key-suspended": "Clave de firma suspendida por su autoridad emisora",
   "lab.residual.cause.key-window-mismatch": "Firmado fuera del periodo de validez de la clave",
   "lab.residual.cause.trust-state-unavailable": "Estado de confianza no disponible; la verificación se cerró por seguridad",
-  "lab.residual.cause.destination-not-authorized": "El destino está fuera de los dominios verificados del emisor",
+  "lab.residual.cause.destination-not-authorized": "El destino está fuera de la política aprobada por el emisor",
+  "lab.residual.cause.policy-unavailable": "No se dispone de pruebas de autorización del destino",
+  "lab.reason.destinationMismatch.label": "Destino no autorizado",
+  "lab.reason.destinationPolicyUnavailable.label": "Autorización no disponible",
+  "lab.reason.destinationPolicyUnavailable.detail": "El escáner no pudo confirmar la autorización de este destino. No lo abra a partir de este escaneo.",
   "lab.residual.cause.normalization-failure": "La URL de destino no se pudo reducir a una forma canónica",
   "lab.residual.cause.policy-invalid": "El documento de política de destinos del emisor no es válido",
   "lab.residual.cause.object-not-yet-valid": "La ventana de validez aún no se ha abierto",
@@ -160,6 +164,7 @@
   "lab.residual.cause.verdict-expired": "El veredicto en tiempo de ejecución caducó",
   "lab.residual.cause.verdict-stale": "El veredicto en tiempo de ejecución está desactualizado",
   "lab.residual.cause.provider-unavailable": "Comprobación en tiempo de ejecución no disponible",
+  "lab.residual.cause.unknown-issuer": "Sin clave local del emisor; firma no verificada",
   "lab.residual.cause.no-trust-claim": "El QR no contiene una declaración de confianza gestionada",
   "lab.residual.cause.invalid-trust-claim": "La declaración de confianza gestionada no es válida o no es compatible",
   "lab.residual.cause.overlay-suspected": "Se detectó una posible superposición alrededor del símbolo QR",
@@ -203,6 +208,7 @@
   "operator.trustStore.state.revoked": "Revocada",
 
   "_comment.comparisonKeyLifecycle": "Task 14 gate fix — the comparison tool's issuer token gained keyRevoked/rotated branches for the key-rotated/key-revoked lab scenarios. Hand-inserted ahead of a translator run (the es.ts entries were written directly at the same time, right after the pre-existing lab.compare.value.issuer.* keys).",
+  "lab.compare.value.issuer.revoked": "Clave de firma revocada",
   "lab.compare.value.issuer.keyRevoked": "Clave de firma revocada",
   "lab.compare.value.issuer.rotated": "Firmado con una clave recién rotada",
 

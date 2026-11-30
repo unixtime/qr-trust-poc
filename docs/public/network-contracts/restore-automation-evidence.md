@@ -60,6 +60,16 @@ automation evidence packet.
 - Recovery objectives must include positive RPO and RTO values, owner, and an
   escalation reference.
 
+For a production candidate, the scheduled backup evidence should identify the
+installed timer, the verified off-host recovery point, and the site's retention
+policy. For a coordinated PostgreSQL and JetStream backup, record the digest of
+the recovery-point index and keep the index with both archive digests and the
+drain evidence. Use the off-host replica for the scratch restore and record the
+observed recovery time and subscriber position after replay. The
+[backup and restore runbook](postgres-migration-deployment-policy.md) describes
+the capture and restore checks. Keep local timer and restore rehearsals under
+the reference claim until the corresponding deployment checks have passed.
+
 ## Guardrails
 
 Every passing packet must assert:
@@ -87,3 +97,7 @@ The first command checks the TypeScript packet rules. The contract smoke check
 then validates the public schema and example packet. The readiness bundle uses
 the packet as a reviewable file role so an operator handoff cannot claim
 restore automation without carrying the evidence artifact.
+
+The production readiness report binds a validated production-candidate packet
+to the restore check. The bundle verifies the same packet. Review its
+operator-owned references against the target deployment before making a claim.
