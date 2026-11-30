@@ -12,8 +12,14 @@ blocked=0
 scanner_json="${QRTRUST_DEPLOYED_SCANNER_READINESS_JSON:-$PWD/local/deployed-scanner-readiness-report.json}"
 scanner_md="${QRTRUST_DEPLOYED_SCANNER_READINESS_MD:-$PWD/local/deployed-scanner-readiness-report.md}"
 # The scanner report generator runs from network/.
-case "$scanner_json" in /*) ;; *) scanner_json="$PWD/network/$scanner_json" ;; esac
-case "$scanner_md" in /*) ;; *) scanner_md="$PWD/network/$scanner_md" ;; esac
+case "$scanner_json" in
+  /*) : ;;
+  *) scanner_json="$PWD/network/$scanner_json" ;;
+esac
+case "$scanner_md" in
+  /*) : ;;
+  *) scanner_md="$PWD/network/$scanner_md" ;;
+esac
 scanner_evidence_status="UNKNOWN"
 scanner_report_status="not_generated"
 closure_json="${QRTRUST_PRODUCTION_EVIDENCE_CLOSURE_JSON:-local/production-evidence-closure-bundle.json}"
@@ -66,9 +72,9 @@ const build = report.scanner_fleet?.captured_scanner_build
 if (!statuses.includes(report.status) || typeof build !== "string" || !build.trim()) process.exit(1)
 console.log(report.status + "\t" + build.replace(/[\u0000-\u001f\u007f`]/g, " ").trim())
 ' "$scanner_json")"; then
-    IFS="$(printf '\t')" read -r scanner_report_status scanner_build <<EOF
-$scanner_summary
-EOF
+    separator="$(printf '\t')"
+    scanner_report_status="${scanner_summary%%"$separator"*}"
+    scanner_build="${scanner_summary#*"$separator"}"
     scanner_evidence_status="$(printf '%s' "$scanner_report_status" | tr '[:lower:]' '[:upper:]')"
   else
     scanner_report_status="unreadable_scanner_report"

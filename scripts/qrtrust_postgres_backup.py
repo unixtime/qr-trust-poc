@@ -8,8 +8,10 @@ import json
 import os
 from pathlib import Path
 import selectors
+from shutil import which
 import signal
-import subprocess
+# PostgreSQL clients run directly with resolved executable paths and argument lists.
+import subprocess  # nosec B404
 import sys
 from tempfile import TemporaryDirectory
 import time
@@ -54,6 +56,13 @@ class BackupError(Exception):
     pass
 
 
+def postgres_client(name: str) -> str:
+    executable = which(name)
+    if executable is None or not Path(executable).is_absolute():
+        raise BackupError(f"Install {name} and put its absolute directory on PATH.")
+    return str(Path(executable).resolve(strict=True))
+
+
 def remaining(deadline: float) -> float:
     seconds = deadline - time.monotonic()
     if seconds <= 0:
@@ -79,7 +88,8 @@ def read_snapshot(pipe: BinaryIO, deadline: float) -> dict:
 
 
 def run_client(command: list[str], env: dict[str, str], deadline: float) -> None:
-    result = subprocess.run(
+    # The caller supplies a resolved PostgreSQL client and passes options as argv.
+    result = subprocess.run(  # nosec B603
         command,
         env=env,
         stdin=subprocess.DEVNULL,
@@ -94,6 +104,9 @@ def run_client(command: list[str], env: dict[str, str], deadline: float) -> None
 def backup(args: argparse.Namespace) -> Path:
     started_at = datetime.now(timezone.utc)
     deadline = time.monotonic() + args.timeout_seconds
+    psql = postgres_client("psql")
+    pg_dump = postgres_client("pg_dump")
+    pg_restore = postgres_client("pg_restore")
     env = {**os.environ}
     env.setdefault("PGCONNECT_TIMEOUT", "5")
     output = args.output_directory.resolve()
@@ -102,8 +115,9 @@ def backup(args: argparse.Namespace) -> Path:
     with TemporaryDirectory(prefix=".qrtrust-backup-", dir=output) as temporary:
         directory = Path(temporary)
         dump = directory / "database.dump"
-        exporter = subprocess.Popen(
-            ["psql", "-X", "-qAtw", "-v", "ON_ERROR_STOP=1"],
+        # psql receives fixed options and reads the constant snapshot query on stdin.
+        exporter = subprocess.Popen(  # nosec B603
+            [psql, "-X", "-qAtw", "-v", "ON_ERROR_STOP=1"],
             env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -118,7 +132,7 @@ def backup(args: argparse.Namespace) -> Path:
             if metadata["database"] != args.expected_database:
                 raise BackupError("Connected database differs from --expected-database.")
             run_client(
-                ["pg_dump", "--no-password", "--format=custom",
+                [pg_dump, "--no-password", "--format=custom",
                  f"--snapshot={metadata.pop('snapshot')}", f"--file={dump}"],
                 env,
                 deadline,
@@ -133,7 +147,7 @@ def backup(args: argparse.Namespace) -> Path:
             exporter.stdin.close()
             exporter.stdout.close()
 
-        run_client(["pg_restore", "--list", str(dump)], env, deadline)
+        run_client([pg_restore, "--list", str(dump)], env, deadline)
         role_map = directory / "collector-role-map.json"
         roles = metadata.pop("collector_roles")
         role_map.write_text(json.dumps(roles, indent=2) + "\n", encoding="utf-8")

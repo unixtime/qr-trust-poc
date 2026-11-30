@@ -135,8 +135,10 @@ the job. [PostgreSQL default privileges](https://www.postgresql.org/docs/18/sql-
 
 Configure a libpq service for this login with credentials available to the
 backup account. Use Python 3.11 or later and compatible PostgreSQL client
-tools. Create an operator-only destination on the backup filesystem, then run
-this command as the backup account. [PostgreSQL connection service files](https://www.postgresql.org/docs/18/libpq-pgservice.html)
+tools. Put the trusted installation of `psql`, `pg_dump`, and `pg_restore`
+on the backup account's `PATH` using absolute directories. Create an
+operator-only destination on the backup filesystem, then run this command
+as the backup account. [PostgreSQL connection service files](https://www.postgresql.org/docs/18/libpq-pgservice.html)
 
 ```sh
 PGSERVICE=qrtrust-backup python3 scripts/qrtrust_postgres_backup.py \

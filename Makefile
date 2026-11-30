@@ -120,7 +120,7 @@ SCANNER_RELEASE_EVIDENCE_DOWNLOADS_DIR ?= $(HOME)/Downloads
 # permanently green the moment a path is renamed.
 BANDIT_VERSION ?= 1.9.4
 BANDIT_SCOPE ?= backend/app scripts
-BANDIT_EXPECTED_SKIPS ?= 9
+BANDIT_EXPECTED_SKIPS ?= 14
 BANDIT_MIN_LOC ?= 15000
 SEMGREP_VERSION ?= 1.172.0
 SEMGREP_CONFIG ?= p/default

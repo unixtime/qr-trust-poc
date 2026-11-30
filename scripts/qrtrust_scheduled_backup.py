@@ -8,7 +8,8 @@ import json
 import os
 from pathlib import Path
 import signal
-import subprocess
+# The scheduler runs the two operator-configured executable paths directly.
+import subprocess  # nosec B404
 import sys
 from tempfile import NamedTemporaryFile
 import time
@@ -29,9 +30,17 @@ def interrupt(_signum, _frame):
 
 
 def invoke_hook(path: Path, stage: Path, point_id: str, timeout: int, log, cancelled) -> None:
+    if not path.is_absolute():
+        raise ValueError("A scheduled backup hook must use an absolute executable path.")
     deadline = time.monotonic() + timeout
-    with subprocess.Popen([str(path), str(stage), point_id], stdin=subprocess.DEVNULL,
-                          stdout=log, stderr=subprocess.STDOUT, start_new_session=True) as process:
+    # The CLI resolves and validates the executable. The stage and ID are argv.
+    with subprocess.Popen(  # nosec B603
+        [str(path), str(stage), point_id],
+        stdin=subprocess.DEVNULL,
+        stdout=log,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    ) as process:
         try:
             while True:
                 if cancelled():
