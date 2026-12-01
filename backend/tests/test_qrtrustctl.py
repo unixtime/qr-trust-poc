@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -613,6 +614,8 @@ def test_qrtrustctl_trust_key_upsert_rejects_reversed_window_before_http(
 
     monkeypatch.setattr(qrtrustctl.httpx, "Client", FakeClient)
 
+    now = datetime.now(timezone.utc)
+
     with pytest.raises(SystemExit) as exc:
         qrtrustctl.main(
             [
@@ -634,9 +637,9 @@ def test_qrtrustctl_trust_key_upsert_rejects_reversed_window_before_http(
                 "--scope",
                 "delegated_authority",
                 "--not-before",
-                "2026-12-31T23:59:59Z",
+                (now + timedelta(days=2)).isoformat(),
                 "--not-after",
-                "2026-12-01T00:00:00Z",
+                (now + timedelta(days=1)).isoformat(),
             ]
         )
 
