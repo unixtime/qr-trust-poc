@@ -86,7 +86,17 @@ async def test_scanner_decision_status_decodes_healthy_report_and_masks_dsn(
                 "hold_to_open_required": True,
                 "hold_to_open_duration_ms": 800,
                 "created_at": "2026-05-19T12:00:00Z",
-            }
+            },
+            {
+                "decision_id": "decision-legacy-red",
+                "verifier_id": "verifier-a",
+                "decision_color": "red",
+                "decision_state": "destination_policy_mismatch",
+                "reason_codes": ["destination_path_not_approved"],
+                "hold_to_open_required": True,
+                "hold_to_open_duration_ms": 800,
+                "created_at": "2026-05-19T11:59:00Z",
+            },
         ]
     )
     connection = FakeScannerDecisionConnection(
@@ -95,7 +105,7 @@ async def test_scanner_decision_status_decodes_healthy_report_and_masks_dsn(
             green_count=2,
             orange_count=1,
             red_count=1,
-            hold_required_count=2,
+            hold_required_count=1,
             highest_risk_score=68,
             recent_decisions=recent_decisions,
         )
@@ -135,12 +145,20 @@ async def test_scanner_decision_status_decodes_healthy_report_and_masks_dsn(
     assert result.report is not None
     assert result.report.total_count == 4
     assert result.report.orange_count == 1
+    assert result.report.hold_required_count == 1
     assert result.report.highest_risk_score == 68
     assert result.report.recent_decisions[0].decision_id == "decision-001"
     assert result.report.recent_decisions[0].reason_codes == [
         "net_new_domain",
         "redirect_chain",
     ]
+    assert result.report.recent_decisions[0].hold_to_open_required is True
+    assert result.report.recent_decisions[0].hold_to_open_duration_ms == 800
+    blocked = result.report.recent_decisions[1]
+    assert blocked.decision_color == "red"
+    assert blocked.reason_codes == ["destination_path_not_approved"]
+    assert blocked.hold_to_open_required is False
+    assert blocked.hold_to_open_duration_ms == 0
 
 
 @pytest.mark.asyncio

@@ -42,11 +42,9 @@
     }
   },
   "hold_to_open": {
-    "required": true,
-    "duration_ms": 800,
-    "reason_codes": [
-      "runtime_destination_blocked"
-    ]
+    "required": false,
+    "duration_ms": 0,
+    "reason_codes": []
   },
   "cache_freshness": {
     "status": "fresh",

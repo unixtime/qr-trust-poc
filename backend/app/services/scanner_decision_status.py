@@ -29,7 +29,9 @@ metrics as (
     count(*) filter (where decision_color = 'green')::integer as green_count,
     count(*) filter (where decision_color = 'orange')::integer as orange_count,
     count(*) filter (where decision_color = 'red')::integer as red_count,
-    count(*) filter (where hold_to_open_required)::integer as hold_required_count,
+    count(*) filter (
+      where decision_color <> 'red' and hold_to_open_required
+    )::integer as hold_required_count,
     coalesce(max(risk_score), 0)::integer as highest_risk_score
   from windowed
 ),

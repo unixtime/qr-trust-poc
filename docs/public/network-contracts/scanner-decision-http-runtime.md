@@ -112,9 +112,10 @@ discipline:
 - positive green decisions require issuer legitimacy, destination binding,
   runtime safety, and acceptable verifier-cache freshness
 
-Clients must treat red as a navigation block. The reference runtime can return
-`hold_to_open.required: true` alongside a red decision. A completed hold never
-overrides the red result.
+Clients must treat red as a navigation block before reading `hold_to_open`.
+The reference runtime emits a disabled hold with a zero duration for red.
+Older responses and stored events can carry a hold alongside red. Clients
+must still deny navigation for those decisions.
 
 ## Environment
 

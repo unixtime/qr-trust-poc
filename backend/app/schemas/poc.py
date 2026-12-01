@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.app.services.destination_canonicalization import (
     CanonicalizationError,
@@ -689,6 +689,13 @@ class ScannerDecisionRecentResponse(BaseModel):
     hold_to_open_required: bool
     hold_to_open_duration_ms: int = Field(ge=0)
     created_at: str
+
+    @model_validator(mode="after")
+    def suppress_blocked_confirmation(self) -> ScannerDecisionRecentResponse:
+        if self.decision_color == "red":
+            self.hold_to_open_required = False
+            self.hold_to_open_duration_ms = 0
+        return self
 
 
 # What the scanner did after its latest decision, as reported through

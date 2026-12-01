@@ -166,15 +166,19 @@ const program = Effect.gen(function* () {
     unavailable.decision_color === "orange" &&
       unavailable.decision_state === "verified_issuer_runtime_unavailable" &&
       unavailable.reason_codes.includes("runtime_provider_unavailable") &&
-      unavailable.hold_to_open.required,
+      unavailable.hold_to_open.required &&
+      unavailable.hold_to_open.duration_ms === 800,
     "runtime unavailable should not produce green",
   )
   yield* assertSmoke(
     blocked.decision_color === "red" &&
       blocked.decision_state === "verified_issuer_runtime_blocked" &&
       blocked.reason_codes.includes("runtime_destination_blocked") &&
-      blocked.hold_to_open.required,
-    "runtime block should produce red",
+      blocked.trust_path.runtime_safety.reason_codes?.includes("runtime_destination_blocked") === true &&
+      !blocked.hold_to_open.required &&
+      blocked.hold_to_open.duration_ms === 0 &&
+      blocked.hold_to_open.reason_codes.length === 0,
+    "runtime block should retain its reason and disable confirmation",
   )
   yield* assertSmoke(
     bindingMismatchOutranksRuntime.decision_color === "red" &&

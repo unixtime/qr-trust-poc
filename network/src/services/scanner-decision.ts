@@ -428,9 +428,9 @@ const makeRedRuntimeBlockedDecision = (
     },
   },
   hold_to_open: {
-    required: true,
-    duration_ms: 800,
-    reason_codes: Array.from(runtimeVerdict.reason_codes),
+    required: false,
+    duration_ms: 0,
+    reason_codes: [],
   },
   cache_freshness: {
     status: "fresh",
@@ -595,9 +595,9 @@ const makeRedDestinationMismatchDecision = (
     },
   },
   hold_to_open: {
-    required: true,
-    duration_ms: 800,
-    reason_codes: Array.from(resolution.reason_codes),
+    required: false,
+    duration_ms: 0,
+    reason_codes: [],
   },
   cache_freshness: {
     status: "fresh",

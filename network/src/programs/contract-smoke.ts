@@ -139,8 +139,10 @@ const program = Effect.gen(function* () {
     "expected plain URL to produce orange hold-to-open",
   )
   yield* assertSmoke(
-    red.decision_color === "red" && red.hold_to_open.required,
-    "expected policy mismatch to produce red hold-to-open",
+    red.decision_color === "red" &&
+      !red.hold_to_open.required &&
+      red.hold_to_open.duration_ms === 0,
+    "expected policy mismatch to block without a confirmation gesture",
   )
   yield* assertSmoke(
     pathMismatch.decision_color === "red" &&

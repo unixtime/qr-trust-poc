@@ -1,5 +1,5 @@
 import {
-  makeClearRuntimeSafetyProvider,
+  makeDeterministicRuntimeSafetyProvider,
   makeDemoVerifierCache,
   makeInMemoryEventBus,
   makeScannerDecisionService,
@@ -16,7 +16,7 @@ const main = async (): Promise<void> => {
   const scanner = makeScannerDecisionService(
     makeDemoVerifierCache(),
     makeInMemoryEventBus(),
-    makeClearRuntimeSafetyProvider(),
+    makeDeterministicRuntimeSafetyProvider(),
   )
   const runtime = await startScannerDecisionHttpRuntime({
     scanner,
@@ -48,6 +48,44 @@ const main = async (): Promise<void> => {
       isRecord(green.body) && isRecord(green.body.governance),
       "recognized payload should include governance projection",
     )
+
+    const decisionCases = [
+      {
+        payload: "https://acme.example/pay?runtime=unavailable",
+        color: "orange",
+        state: "verified_issuer_runtime_unavailable",
+        holdMs: 800,
+      },
+      {
+        payload: "https://acme.example/pay?runtime=blocked",
+        color: "red",
+        state: "verified_issuer_runtime_blocked",
+        holdMs: 0,
+      },
+      {
+        payload: "https://acme.example/not-approved",
+        color: "red",
+        state: "destination_policy_mismatch",
+        holdMs: 0,
+      },
+    ]
+    for (const { payload, color, state, holdMs } of decisionCases) {
+      const { status, body } = await postJson(`${runtime.url}/scanner/decisions`, {
+        payload,
+        issuer_hint_host: "acme.example",
+        observed_at: "2026-05-20T18:02:00.000Z",
+      })
+      assertSmoke(
+        status === 200 &&
+          isRecord(body) &&
+          body.decision_color === color &&
+          body.decision_state === state &&
+          isRecord(body.hold_to_open) &&
+          body.hold_to_open.required === (holdMs > 0) &&
+          body.hold_to_open.duration_ms === holdMs,
+        `${state} should have a consistent confirmation field`,
+      )
+    }
 
     const invalidPayload = await postJson(`${runtime.url}/scanner/decisions`, {
       payload: "not a url",

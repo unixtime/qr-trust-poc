@@ -74,13 +74,22 @@ async def test_load_scan_activity_reads_the_observable_path(monkeypatch):
             return {
                 "scan_count": 3,
                 "green_count": 2,
-                "orange_count": 1,
-                "red_count": 0,
+                "orange_count": 0,
+                "red_count": 1,
                 "first_scanned_at": None,
                 "last_scanned_at": None,
                 "first_verified_at": None,
                 "blocked_since_verified": 0,
-                "latest": None,
+                "latest": {
+                    "decision_id": "decision-legacy-red",
+                    "verifier_id": "verifier-a",
+                    "decision_color": "red",
+                    "decision_state": "verified_issuer_runtime_blocked",
+                    "reason_codes": ["runtime_destination_blocked"],
+                    "hold_to_open_required": True,
+                    "hold_to_open_duration_ms": 800,
+                    "created_at": "2026-05-19T12:00:00Z",
+                },
             }
 
         async def close(self):
@@ -94,7 +103,12 @@ async def test_load_scan_activity_reads_the_observable_path(monkeypatch):
 
     assert activity.persistence_state == "observable"
     assert activity.error is None
-    assert (activity.scan_count, activity.green_count, activity.orange_count) == (3, 2, 1)
+    assert (activity.scan_count, activity.green_count, activity.red_count) == (3, 2, 1)
+    assert activity.latest is not None
+    assert activity.latest.decision_color == "red"
+    assert activity.latest.reason_codes == ["runtime_destination_blocked"]
+    assert activity.latest.hold_to_open_required is False
+    assert activity.latest.hold_to_open_duration_ms == 0
     args = captured["args"]
     assert len(args) == 3
     assert args[0] == "a3" * 8
