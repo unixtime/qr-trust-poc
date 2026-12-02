@@ -2,24 +2,29 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import sys
 
-from backend.app.services.narrowed_verifier_poc import (
-    IssuerVerificationState,
-    NarrowedVerifierService,
-)
-from backend.app.services.qr_artifact_poc import (
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from backend.app.services.narrowed_verifier_poc import NarrowedVerifierService  # noqa: E402
+from backend.app.services.qr_artifact_poc import (  # noqa: E402
     analyze_qr_artifact_from_png_bytes,
     decode_envelope_from_qr_payload,
     decode_qr_payload_from_png_bytes,
     encode_envelope_as_qr_payload,
     render_qr_png_bytes,
 )
-from backend.app.services.signed_schema_poc import (
+from backend.app.services.signed_schema_poc import (  # noqa: E402
     SUPPORTED_ALGORITHM_ID,
     build_demo_certificate,
     create_signed_envelope,
     parse_claims_mapping,
 )
+
+from demo_verifier_context import build_demo_trust  # noqa: E402
 
 
 async def main() -> None:
@@ -45,17 +50,17 @@ async def main() -> None:
     decoded_qr_payload = decode_qr_payload_from_png_bytes(png_bytes)
     scanned_envelope = decode_envelope_from_qr_payload(decoded_qr_payload)
 
-    verifier = NarrowedVerifierService()
-    issuer_state = IssuerVerificationState(verified_domains=["acme.example"])
+    verifier = NarrowedVerifierService(now_fn=lambda: now)
+    active_trust = build_demo_trust(certificate, now)
     first_result = await verifier.verify_presented_code(
         scanned_envelope,
         certificate,
-        issuer_state,
+        active_trust,
     )
     second_result = await verifier.verify_presented_code(
         scanned_envelope,
         certificate,
-        issuer_state,
+        active_trust,
     )
 
     print("QR artifact demo")
