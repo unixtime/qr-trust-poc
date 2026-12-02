@@ -1221,7 +1221,8 @@ docs-build:
 # 3s cold against 2.5s warm -- because optimization overlaps the rest of the
 # build. Drop this only when the plugin removes before it submits.
 	rm -rf .cache/plugin/optimize
-	$(DOCS_CAIRO_ENV) ./backend/.venv/bin/mkdocs build --strict --config-file mkdocs.yml
+# Invoke MkDocs directly so macOS preserves the Cairo library lookup environment.
+	$(DOCS_CAIRO_ENV) ./backend/.venv/bin/python -m mkdocs build --strict --config-file mkdocs.yml
 	test -f site/public/TRUST_MODEL_GRAPH/index.html
 	test -f site/public/assets/stylesheets/diagram-explorer.css
 	test -f site/public/assets/javascripts/diagram-explorer.js
